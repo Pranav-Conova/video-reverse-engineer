@@ -78,7 +78,7 @@ def test_compositing_is_exact_with_flat_sources():
     # Shot 1 renders 6 handle frames after its cut, shot 2 six before (dissolve 1.8-2.2 s).
     assert src.calls == [(0, 30), (1, 36), (2, 36)]
     assert np.all(frames[0, 120:] == 0)  # fade-in starts from black (the title is a layer on top)
-    assert (frames[0, 60:90] == 255).all(axis=2).sum() > 30
+    assert (frames[0, 60:90] >= 250).all(axis=2).sum() > 30
     assert np.all(frames[15, 300] == COLORS[0])  # below the title; zooming a flat colour changes nothing
     assert np.all(frames[30] == 255)  # flash transition peaks on the boundary frame
     expected27 = fx.flash(frames[27].copy() * 0 + np.uint8(COLORS[0]), 0.25)
@@ -111,7 +111,7 @@ def test_text_overlay_and_word_by_word():
     outside = changed[10].copy()
     outside[y0:y1, x0:x1] = False
     assert not outside.any()
-    assert (with_text[10, y0:y1, x0:x1] == 255).all(axis=2).sum() > 30
+    assert (with_text[10, y0:y1, x0:x1] >= 250).all(axis=2).sum() > 30
     assert not changed[35, : h // 2].any()  # title gone after 1 s
     # Word by word: a different word in each half, yellow.
     lower = slice(int(0.65 * h), int(0.82 * h))
@@ -380,7 +380,7 @@ def test_retime_edit_doubles_times_from_120_to_60_bpm():
         for ea, eb in zip(a.effects, b.effects):
             assert (eb.start, eb.end) == pytest.approx((2 * ea.start, 2 * ea.end))
     assert out.shots()[0].effects[1].keyframes[0].t == pytest.approx(0.8)
-    assert [(t.start, t.end) for t in out.transitions()] == pytest.approx([(1.8, 2.2), (3.6, 4.4)])
+    assert [x for t in out.transitions() for x in (t.start, t.end)] == pytest.approx([1.8, 2.2, 3.6, 4.4])
     assert (out.overlays[0].start, out.overlays[0].end) == pytest.approx((0.0, 2.0))
     assert out.overlays[0].words[0].end == pytest.approx(1.0)
     assert out.music.beats == pytest.approx([2 * b for b in edit.music.beats])

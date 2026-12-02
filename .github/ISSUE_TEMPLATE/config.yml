@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 💬 Questions, ideas and show-and-tell
+    url: https://github.com/Pranav-Conova/video-reverse-engineer/discussions
+    about: Ask how to use it, share an edit you analysed, or float an idea before opening an issue.
