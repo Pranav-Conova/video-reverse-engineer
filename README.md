@@ -270,8 +270,10 @@ Try the tool without setting up Python. ffmpeg comes bundled and Node.js is incl
 
 ```bash
 docker build -t editast .
-docker run --rm -v "$PWD:/work" editast analyze /work/clip.mp4 -o /work/out
+docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" editast analyze clip.mp4 -o out
 ```
+
+The current folder is mounted at `/work`, the container's working directory, so paths are relative to it. `--user` makes the output files yours instead of root's. On Windows PowerShell, use `-v "${PWD}:/work"` and leave out `--user`.
 
 ## 🎯 Who is this for?
 
