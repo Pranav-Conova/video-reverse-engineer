@@ -35,6 +35,24 @@ jobs:
           python -m pytest -n auto
           --deselect tests/test_text.py::test_scene_text_moving_with_camera_is_ignored
 
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t editast .
+      - name: Check the CLI, OCR and fetch dependencies load
+        run: |
+          docker run --rm editast --version
+          docker run --rm --entrypoint python editast -c "import cv2, rapidocr_onnxruntime, yt_dlp, yt_dlp_ejs; print('imports ok')"
+          # yt-dlp-ejs needs Node >= 22.
+          docker run --rm --entrypoint node editast -e "const v = process.versions.node; console.log('node', v); process.exit(+v.split('.')[0] >= 22 ? 0 : 1)"
+          # The download cache must be writable for a non-root user.
+          docker run --rm --user 1234:1234 --entrypoint python editast -c "from editast.fetch import DOWNLOAD_DIR as d; d.mkdir(parents=True); print('cache ok', d)"
+      - name: Analyse a synthetic edit end to end
+        run: docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" editast bench --n 1 -o out/bench
+
   build:
     runs-on: ubuntu-latest
     steps:
