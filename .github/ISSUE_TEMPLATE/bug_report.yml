@@ -1,0 +1,32 @@
+name: 🐛 Bug report
+description: Something crashes, errors out or installs wrongly.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command or code
+      render: shell
+      placeholder: editast analyze clip.mp4
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Full error output
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS, Python version, and `pip show editast | head -2`
+      placeholder: Ubuntu 24.04, Python 3.12, editast 0.1.0
+    validations:
+      required: true

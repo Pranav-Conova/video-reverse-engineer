@@ -1,0 +1,44 @@
+name: 🎯 Wrong detection
+description: The tool ran, but missed or invented a cut, transition, effect, beat or caption.
+labels: ["accuracy"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        These reports are the most useful thing you can send: every one becomes a test case.
+        Please don't attach copyrighted videos; a public link plus timestamps is enough.
+  - type: input
+    id: video
+    attributes:
+      label: Video link
+      placeholder: https://www.youtube.com/shorts/...
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What was wrong?
+      options:
+        - Missed or extra cut
+        - Wrong transition type
+        - Missed or wrong effect (zoom, pan, speed ramp, flash ...)
+        - Wrong BPM, beats or drop
+        - Missed, wrong or extra caption / text
+        - Wrong pattern or stats
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Timestamps and what you expected
+      placeholder: |
+        At 3.2 s there is a whip transition, but the AST shows two cuts (t4, t5).
+    validations:
+      required: true
+  - type: textarea
+    id: ast
+    attributes:
+      label: Relevant EditScript lines (optional)
+      description: From `editast show out/<clip>/<clip>.edit.json --format dsl`
+      render: text
