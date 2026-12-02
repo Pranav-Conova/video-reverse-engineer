@@ -258,6 +258,15 @@ pip install -e ".[ocr,fetch,dev]"
 
 Downloading from YouTube also needs [Deno](https://deno.com/) or [Node.js](https://nodejs.org/) on the PATH: yt-dlp uses it to solve YouTube's signature challenges.
 
+### Docker
+
+Try the tool without setting up Python. ffmpeg comes bundled and Node.js is included for YouTube downloads:
+
+```bash
+docker build -t editast .
+docker run --rm -v "$PWD:/work" editast analyze /work/clip.mp4 -o /work/out
+```
+
 ## 🎯 Who is this for?
 
 - **Video editors and creators** who want to learn the exact structure of edits that perform.
