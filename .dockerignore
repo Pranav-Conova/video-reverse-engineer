@@ -1,0 +1,9 @@
+.git
+.github
+.pytest_cache
+*.egg-info
+demo
+docs
+examples
+tests
+**/__pycache__

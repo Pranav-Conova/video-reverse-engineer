@@ -267,6 +267,8 @@ docker build -t editast .
 docker run --rm -v "$PWD:/work" editast analyze /work/clip.mp4 -o /work/out
 ```
 
+> On PowerShell use `${PWD}` instead of `$PWD`: `-v "${PWD}:/work"`.
+
 ## 🎯 Who is this for?
 
 - **Video editors and creators** who want to learn the exact structure of edits that perform.
