@@ -1,17 +1,21 @@
 FROM python:3.12-slim
 
-# nodejs: yt-dlp runs it to solve YouTube's signature challenges.
 # libgl1, libglib2.0-0: the full opencv-python build pulled in by the `ocr`
 # extra needs them, and the slim image doesn't ship them.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends nodejs libgl1 libglib2.0-0 \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-# XDG_CACHE_HOME: a writable cache for any user ID passed with `docker run --user`.
+# Node.js: yt-dlp runs it to solve YouTube's signature challenges. yt-dlp-ejs
+# needs Node >= 22 and Debian's package is older, so copy the official binary.
+COPY --from=node:22-slim /usr/local/bin/node /usr/local/bin/node
+
+# HOME: editast and yt-dlp cache under ~, which must be writable for any user ID
+# passed with `docker run --user`.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    XDG_CACHE_HOME=/tmp/.cache
+    HOME=/tmp
 
 WORKDIR /src
 
