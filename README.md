@@ -8,20 +8,22 @@ Drop in a TikTok, Reel, Short or trailer. Get back every cut, beat, zoom, whip, 
 Then replay that edit on **your own footage and music**.
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-396%20passing-brightgreen)](#-accuracy)
+[![PyPI](https://img.shields.io/pypi/v/editast?color=3776AB)](https://pypi.org/project/editast/)
+[![Tests](https://github.com/Pranav-Conova/video-reverse-engineer/actions/workflows/tests.yml/badge.svg)](https://github.com/Pranav-Conova/video-reverse-engineer/actions/workflows/tests.yml)
 [![Benchmark](https://img.shields.io/badge/benchmark-0.994%20overall-blueviolet)](#-accuracy)
 [![Runs offline](https://img.shields.io/badge/runs-100%25%20offline%20on%20CPU-orange)](#-install)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-[![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4)](#-contributing)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/LICENSE)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-ff69b4)](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/CONTRIBUTING.md)
+[![Good first issues](https://img.shields.io/github/issues/Pranav-Conova/video-reverse-engineer/good%20first%20issue?label=good%20first%20issues&color=7057ff)](https://github.com/Pranav-Conova/video-reverse-engineer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 [![GitHub stars](https://img.shields.io/github/stars/Pranav-Conova/video-reverse-engineer?style=social)](https://github.com/Pranav-Conova/video-reverse-engineer/stargazers)
 
 [**Quick start**](#-quick-start) · [**What it finds**](#-what-it-extracts) · [**Real results**](#-what-10-viral-car-edits-have-in-common) · [**How it works**](#%EF%B8%8F-how-it-works) · [**Accuracy**](#-accuracy) · [**FAQ**](#-faq) · [**Roadmap**](#%EF%B8%8F-roadmap)
 
 <br>
 
-![Video Reverse Engineer on a vertical BMW car edit: the video plays on the left, and the HTML report on the right follows a playhead through one cut per beat, zoom and whip transitions, RGB-split hits and the typed-out title, with the Edit AST scrolling underneath](docs/car-edit-demo.gif)
+![Video Reverse Engineer on a vertical BMW car edit: the video plays on the left, and the HTML report on the right follows a playhead through one cut per beat, zoom and whip transitions, RGB-split hits and the typed-out title, with the Edit AST scrolling underneath](https://raw.githubusercontent.com/Pranav-Conova/video-reverse-engineer/main/docs/car-edit-demo.gif)
 
-<sub>A [BMW edit by urboyliam](https://www.youtube.com/shorts/N-va3tJzyT0), reverse-engineered: 116 BPM, and after the drop at 4.3 s it cuts on every beat (18 of 19 shots).<br>See [its full EditScript](examples/demo-car-edit/youtube_N-va3tJzyT0.edit). Rendered with Remotion ([demo/](demo)).</sub>
+<sub>A [BMW edit by urboyliam](https://www.youtube.com/shorts/N-va3tJzyT0), reverse-engineered: 116 BPM, and after the drop at 4.3 s it cuts on every beat (18 of 19 shots).<br>See [its full EditScript](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/examples/demo-car-edit/youtube_N-va3tJzyT0.edit). Rendered with Remotion ([demo/](https://github.com/Pranav-Conova/video-reverse-engineer/tree/main/demo)).</sub>
 
 </div>
 
@@ -58,9 +60,7 @@ It is the difference between *"this edit feels fast"* and *"this edit cuts every
 ## ⚡ Quick start
 
 ```bash
-git clone https://github.com/Pranav-Conova/video-reverse-engineer.git
-cd video-reverse-engineer
-pip install -e ".[ocr,fetch]"
+pip install "editast[ocr,fetch]"
 
 editast analyze "https://www.youtube.com/shorts/N-va3tJzyT0"
 ```
@@ -132,11 +132,11 @@ The recipe behind the views:
 | 🎥 **Constant camera motion** | Zooms (~14 per video), pans and rotations in **every** video. Speed ramps and flash frames in 7 of 10. |
 | ✂️ **Few transition types** | Hard cuts dominate. Fades to black in 7, flash and whip transitions in 5 each. |
 
-Per-video tables and frame-by-frame accuracy notes: [examples/youtube-car-edits](examples/youtube-car-edits).
+Per-video tables and frame-by-frame accuracy notes: [examples/youtube-car-edits](https://github.com/Pranav-Conova/video-reverse-engineer/tree/main/examples/youtube-car-edits).
 
 ## 🎞️ It works on film trailers too
 
-![Video Reverse Engineer on the Dune trailer: the video plays on the left with its Edit AST scrolling underneath, and the HTML timeline report on the right follows a playhead through cuts, flashes, fades, zooms, pans and rotations](docs/demo.gif)
+![Video Reverse Engineer on the Dune trailer: the video plays on the left with its Edit AST scrolling underneath, and the HTML timeline report on the right follows a playhead through cuts, flashes, fades, zooms, pans and rotations](https://raw.githubusercontent.com/Pranav-Conova/video-reverse-engineer/main/docs/demo.gif)
 
 <sub>24 s of the Dune trailer (© Warner Bros. Pictures & Legendary) next to its Edit AST and HTML report, in sync.</sub>
 
@@ -215,7 +215,7 @@ flowchart LR
 
 No GPU, no cloud API, no API keys. A 52 s trailer is fully analyzed in about **25 s on a laptop CPU**.
 
-See [PLAN.md](PLAN.md) for the architecture and module contracts, and `editast/ast/nodes.py` for the AST definition.
+See [PLAN.md](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/PLAN.md) for the architecture and module contracts, and `editast/ast/nodes.py` for the AST definition.
 
 ## 📏 Accuracy
 
@@ -240,7 +240,13 @@ Video Reverse Engineer ships with its own benchmark: it generates edits with a k
 
 ## 📦 Install
 
-Requires Python 3.10+.
+Requires Python 3.10+ (the `ocr` extra needs Python 3.10–3.12 until RapidOCR ships 3.13 wheels).
+
+```bash
+pip install "editast[ocr,fetch]"
+```
+
+Or from source, to hack on it:
 
 ```bash
 git clone https://github.com/Pranav-Conova/video-reverse-engineer.git
@@ -278,7 +284,7 @@ Have an idea? [Open an issue](https://github.com/Pranav-Conova/video-reverse-eng
 
 ## 🤝 Contributing
 
-Contributions are welcome, especially new analyzers, better accuracy on real-world edits, and new example datasets.
+Contributions are welcome, especially new analyzers, better accuracy on real-world edits, and new example datasets. Start with [CONTRIBUTING.md](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/CONTRIBUTING.md) and the [good first issues](https://github.com/Pranav-Conova/video-reverse-engineer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Questions and show-and-tell go in [Discussions](https://github.com/Pranav-Conova/video-reverse-engineer/discussions).
 
 ```bash
 python -m pytest                                  # 396 tests
@@ -320,7 +326,7 @@ Scene-cut detectors find where shots change. Video Reverse Engineer also classif
 
 ### What is an Edit AST?
 
-An Edit AST is a tree describing an edit: media info, music (BPM, beats, drops), a timeline of sections, shots, effects and transitions, text overlays, inferred patterns and stats. It is defined in [`editast/ast/nodes.py`](editast/ast/nodes.py), exported as JSON with a JSON Schema (`editast schema`), and printed as EditScript, a text form that round-trips losslessly.
+An Edit AST is a tree describing an edit: media info, music (BPM, beats, drops), a timeline of sections, shots, effects and transitions, text overlays, inferred patterns and stats. It is defined in [`editast/ast/nodes.py`](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/editast/ast/nodes.py), exported as JSON with a JSON Schema (`editast schema`), and printed as EditScript, a text form that round-trips losslessly.
 
 ### Can I use it from Python?
 
@@ -328,7 +334,7 @@ Yes: `from editast.pipeline import analyze`, then `analyze("video.mp4").edit` gi
 
 ## 📚 Cite this project
 
-If you use Video Reverse Engineer in research, please cite it with the metadata in [`CITATION.cff`](CITATION.cff) (GitHub shows a "Cite this repository" button for it).
+If you use Video Reverse Engineer in research, please cite it with the metadata in [`CITATION.cff`](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/CITATION.cff) (GitHub shows a "Cite this repository" button for it).
 
 ## ⚖️ A note on content
 
@@ -336,7 +342,7 @@ This tool analyzes the *structure* of an edit. The example folders contain only 
 
 ## 📄 License
 
-[MIT](LICENSE) © 2026 Pranav T
+[MIT](https://github.com/Pranav-Conova/video-reverse-engineer/tree/main/LICENSE) © 2026 Pranav T
 
 ## ⭐ Star history
 
