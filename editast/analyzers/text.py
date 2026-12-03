@@ -52,6 +52,7 @@ from __future__ import annotations
 import functools
 import math
 import subprocess
+import warnings
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
@@ -706,6 +707,47 @@ _OCR: Optional[_Ocr] = None
 _OCR_UNAVAILABLE = False
 
 
+def _cls_options(version: Optional[str]) -> list[str]:
+    """Names of rapidocr's angle-classifier switch to try, best first: ``use_angle_cls``
+    up to rapidocr-onnxruntime 1.3.4, ``use_cls`` from 1.3.5. Each version silently
+    ignores the other's name, so passing only the right one matters."""
+    try:
+        parts = tuple(int(x) for x in (version or "").split(".")[:3])
+    except ValueError:
+        parts = ()
+    return ["use_angle_cls", "use_cls"] if parts and parts < (1, 3, 5) else ["use_cls", "use_angle_cls"]
+
+
+def _installed_rapidocr_version() -> Optional[str]:
+    try:
+        from importlib.metadata import version
+        return version("rapidocr-onnxruntime")
+    except Exception:
+        return None
+
+
+def _build_engines(RapidOCR: Callable[..., Any]) -> tuple[Any, Any]:
+    """The detector (finds and reads lines) and recognizer (reads one line) engines.
+
+    Overlays are upright: no angle classifier. Bands are upscaled here, so the
+    detector must not resize them, and must run even on thin bands. (rapidocr's
+    parameter updater needs an explicit ``det_model_path`` to accept det options.)
+    A version that rejects a keyword gets the other classifier name; if none is
+    accepted the defaults are used, with a warning, since they are worse for overlays."""
+    for cls_opt in _cls_options(_installed_rapidocr_version()):
+        try:
+            det = RapidOCR(det_model_path=None, det_limit_side_len=1600, det_limit_type="max",
+                           min_height=0, width_height_ratio=-1, text_score=0.0, **{cls_opt: False})
+            rec = RapidOCR(use_text_det=False, text_score=0.0, **{cls_opt: False})
+            return det, rec
+        except (TypeError, ValueError):
+            continue
+    warnings.warn("rapidocr rejected the OCR options; using its defaults (angle classifier "
+                  "on, bands resized, no separate recognizer), which reads overlays worse",
+                  RuntimeWarning, stacklevel=2)
+    return RapidOCR(), None
+
+
 def _load_ocr() -> Optional[_Ocr]:
     """Module-level OCR engines (loaded once, ~1 s), or ``None`` when unavailable."""
     global _OCR, _OCR_UNAVAILABLE
@@ -715,18 +757,7 @@ def _load_ocr() -> Optional[_Ocr]:
         except Exception:  # not installed, or onnxruntime failing to load
             _OCR_UNAVAILABLE = True
             return None
-        try:
-            # Overlays are upright: no angle classifier (``use_angle_cls`` before
-            # rapidocr 1.4, ``use_cls`` since; each ignores the other's). Bands are upscaled
-            # here, so the detector must not resize them, and must run even on thin bands.
-            # (rapidocr's parameter updater needs an explicit ``det_model_path`` to accept
-            # det options.)
-            det = RapidOCR(det_model_path=None, det_limit_side_len=1600, det_limit_type="max",
-                           use_angle_cls=False, use_cls=False, min_height=0, width_height_ratio=-1,
-                           text_score=0.0)
-            rec = RapidOCR(use_text_det=False, use_angle_cls=False, use_cls=False, text_score=0.0)
-        except Exception:  # other rapidocr versions take other keyword names
-            det, rec = RapidOCR(), None
+        det, rec = _build_engines(RapidOCR)
         _OCR = _Ocr(det, rec)
     return _OCR
 
@@ -2101,6 +2132,16 @@ def _position(cy: float) -> TextPosition:
     return "bottom"
 
 
+def _one_line(it: _Item) -> _Item:
+    """``it`` with the box of a single line (same centre), so a caption wrapped onto
+    two lines is compared with its one-line neighbours at their height."""
+    n = len(it.lines)
+    if n < 2 or it.big > 0:
+        return it
+    cy, hh = 0.5 * (it.box[1] + it.box[3]), (it.box[3] - it.box[1]) / n
+    return replace(it, box=(it.box[0], cy - 0.5 * hh, it.box[2], cy + 0.5 * hh))
+
+
 def _role(it: _Item, items: list[_Item], prm: _Params, ctx: AnalysisContext, size: float) -> TextRole:
     """Role from timing, place, size and company.
 
@@ -2114,10 +2155,14 @@ def _role(it: _Item, items: list[_Item], prm: _Params, ctx: AnalysisContext, siz
     pos = _position(cy)
     cover = (it.end - it.start) / max(ctx.n_frames, 1)
     corner = (cx < 0.3 or cx > 0.7) and (cy < 0.2 or cy > 0.8)
-    series = sum(1 for o in items if o is it or _same_place(o, it)) >= 3
+    here = _one_line(it)
+    series = sum(1 for o in items if o is it or _same_place(_one_line(o), here)) >= 3
     alone = not any(o is not it and o.start < it.end and it.start < o.end for o in items)
-    # Several stacked lines read as one (the OCR grouped them) are a block too.
-    block = it.big > 0 or (len(it.lines) > 1 and not series)
+    # Three or more stacked lines the OCR read as one are a block too (credits), unless
+    # they sit where captions do (a wrapped caption has a taller box, so it may miss
+    # ``series`` but must stay a caption); two lines are a wrapped caption or quote.
+    stacked = len(it.lines) >= 3 and not series and pos not in ("lower", "bottom")
+    block = it.big > 0 or stacked
     if size <= prm.watermark_size and corner and cover >= prm.watermark_cover:
         return "watermark"
     if it.animation in ("word_by_word", "typewriter") and pos != "top":
@@ -2125,7 +2170,7 @@ def _role(it: _Item, items: list[_Item], prm: _Params, ctx: AnalysisContext, siz
     if ctx.t(it.start) <= prm.hook_time and pos in ("top", "upper", "center"):
         return "hook"
     if block:
-        return "title" if max(it.big, it.fill_h) * line / h >= prm.title_size else "label"
+        return "title" if (it.big if it.big > 0 else it.fill_h) * line / h >= prm.title_size else "label"
     if series and pos in ("center", "lower", "bottom"):
         return "caption"
     if size >= prm.title_size or cover >= 0.3 or (alone and abs(cx - 0.5) <= 0.1 and pos in ("upper", "center", "lower")):

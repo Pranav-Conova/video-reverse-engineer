@@ -406,3 +406,106 @@ def test_stacked_lines_sharing_timing_form_one_block():
     union = (x0, y0, max(b[0] + b[2] for b in boxes) - x0, max(b[1] + b[3] for b in boxes) - y0)
     assert iou(ov.bbox, union) > 0.5
     assert ov.role == "label"
+
+
+# --------------------------------------------------------------------------- roles and OCR set-up (no OCR needed)
+
+
+def _role_of(it, items, size_frac):
+    """Role of ``it`` among ``items`` on a black 640x360 clip of 10 s; ``size_frac`` is
+    the overlay size (line height / frame height) the analyzer would report."""
+    from editast.analyzers import text as T
+
+    ctx = context_from_arrays(np.zeros((300, H, W, 3), np.uint8), FPS)
+    prm = T._Params.from_context(ctx)
+    return T._role(it, items, prm, ctx, size_frac)
+
+
+def _item(box, n_lines=1, start=90, end=150, size_frac=0.04, big_frac=0.0):
+    from editast.analyzers import text as T
+
+    line = T._draw_metrics()[0]
+    h = box[3] - box[1]
+    lines = [((box[0], box[1] + k * h / n_lines, box[2], box[1] + (k + 1) * h / n_lines), "X") for k in range(n_lines)]
+    return T._Item(start=start, end=end, box=box, text="X", fill_h=size_frac * H / line, color=None, outline=None,
+                   animation="static", confidence=1.0, lines=lines if n_lines > 1 else [],
+                   big=big_frac * H / line)
+
+
+def test_wrapped_caption_among_one_line_captions_stays_a_caption():
+    """A caption wrapped onto two lines has a box twice as tall as its neighbours';
+    it still belongs to the series and must not be turned into a block (title/label)."""
+    one = [_item((60, 480, 300, 510), start=s, end=s + 40) for s in (90, 140)]
+    wrapped = _item((60, 450, 300, 510), n_lines=2, start=190, end=230)
+    assert _role_of(wrapped, one + [wrapped], 0.04) == "caption"
+    assert _role_of(one[0], one + [wrapped], 0.04) == "caption"
+
+
+def test_short_clip_two_line_caption_is_not_a_block():
+    """With no series to compare with, one two-line overlay low in the frame is not a
+    credit block; it must not become a label (it is the clip's only caption-like text)."""
+    only = _item((60, 450, 300, 510), n_lines=2, start=90, end=200, size_frac=0.03)
+    assert _role_of(only, [only], 0.03) != "label"
+
+
+def test_centred_two_line_quote_is_a_title_not_a_label():
+    quote = _item((60, 280, 300, 340), n_lines=2, start=90, end=200, size_frac=0.04)
+    assert _role_of(quote, [quote], 0.04) == "title"  # alone and centred
+
+
+def test_three_stacked_lines_are_a_label():
+    credits = _item((80, 250, 280, 330), n_lines=3, start=90, end=200, size_frac=0.03)
+    assert _role_of(credits, [credits], 0.03) == "label"
+
+
+def test_block_title_size_comes_from_its_largest_line_not_the_median():
+    """A block that already has a ``big`` keeps using it; the new fill_h fallback is only
+    for blocks formed by OCR line grouping."""
+    block = _item((60, 280, 300, 340), start=90, end=200, size_frac=0.1, big_frac=0.03)
+    assert _role_of(block, [block], 0.1) == "label"
+
+
+class _Strict:
+    """A RapidOCR stand-in that rejects keywords it does not know, as a strict version would."""
+
+    accepts: set[str] = set()
+    calls: list[dict] = []
+
+    def __init__(self, **kw):
+        _Strict.calls.append(kw)
+        bad = {k for k in kw if k in ("use_cls", "use_angle_cls") and k not in self.accepts}
+        if bad:
+            raise TypeError(f"unexpected keyword {sorted(bad)}")
+
+
+def _engines(monkeypatch, version, accepts):
+    from editast.analyzers import text as T
+
+    monkeypatch.setattr(T, "_installed_rapidocr_version", lambda: version)
+    _Strict.accepts, _Strict.calls = set(accepts), []
+    return T._build_engines(_Strict)
+
+
+def test_ocr_options_use_only_the_name_the_installed_version_knows(monkeypatch):
+    import warnings
+
+    for version, name, other in (("1.3.4", "use_angle_cls", "use_cls"), ("1.3.25", "use_cls", "use_angle_cls"),
+                                 ("1.4.4", "use_cls", "use_angle_cls")):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            det, rec = _engines(monkeypatch, version, {name})
+        assert rec is not None
+        assert all(c.get(name) is False and other not in c for c in _Strict.calls)
+
+
+def test_ocr_options_try_the_other_name_when_one_is_rejected(monkeypatch):
+    det, rec = _engines(monkeypatch, "1.4.4", {"use_angle_cls"})  # the version lies about itself
+    assert rec is not None and det.__class__ is _Strict
+    assert any(c.get("use_angle_cls") is False for c in _Strict.calls)
+    assert any("det_limit_side_len" in c for c in _Strict.calls)  # still the tuned detector
+
+
+def test_ocr_options_warn_when_falling_back_to_defaults(monkeypatch):
+    with pytest.warns(RuntimeWarning, match="rapidocr rejected"):
+        det, rec = _engines(monkeypatch, "1.4.4", set())
+    assert rec is None and _Strict.calls[-1] == {}
