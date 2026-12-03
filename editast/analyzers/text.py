@@ -716,12 +716,15 @@ def _load_ocr() -> Optional[_Ocr]:
             _OCR_UNAVAILABLE = True
             return None
         try:
-            # Overlays are upright: no angle classifier. Bands are upscaled here, so the
-            # detector must not resize them, and must run even on thin bands. (rapidocr's
-            # parameter updater needs an explicit ``det_model_path`` to accept det options.)
+            # Overlays are upright: no angle classifier (``use_angle_cls`` before
+            # rapidocr 1.4, ``use_cls`` since; each ignores the other's). Bands are upscaled
+            # here, so the detector must not resize them, and must run even on thin bands.
+            # (rapidocr's parameter updater needs an explicit ``det_model_path`` to accept
+            # det options.)
             det = RapidOCR(det_model_path=None, det_limit_side_len=1600, det_limit_type="max",
-                           use_angle_cls=False, min_height=0, width_height_ratio=-1, text_score=0.0)
-            rec = RapidOCR(use_text_det=False, use_angle_cls=False, text_score=0.0)
+                           use_angle_cls=False, use_cls=False, min_height=0, width_height_ratio=-1,
+                           text_score=0.0)
+            rec = RapidOCR(use_text_det=False, use_angle_cls=False, use_cls=False, text_score=0.0)
         except Exception:  # other rapidocr versions take other keyword names
             det, rec = RapidOCR(), None
         _OCR = _Ocr(det, rec)
@@ -2113,7 +2116,8 @@ def _role(it: _Item, items: list[_Item], prm: _Params, ctx: AnalysisContext, siz
     corner = (cx < 0.3 or cx > 0.7) and (cy < 0.2 or cy > 0.8)
     series = sum(1 for o in items if o is it or _same_place(o, it)) >= 3
     alone = not any(o is not it and o.start < it.end and it.start < o.end for o in items)
-    block = it.big > 0
+    # Several stacked lines read as one (the OCR grouped them) are a block too.
+    block = it.big > 0 or (len(it.lines) > 1 and not series)
     if size <= prm.watermark_size and corner and cover >= prm.watermark_cover:
         return "watermark"
     if it.animation in ("word_by_word", "typewriter") and pos != "top":
@@ -2121,7 +2125,7 @@ def _role(it: _Item, items: list[_Item], prm: _Params, ctx: AnalysisContext, siz
     if ctx.t(it.start) <= prm.hook_time and pos in ("top", "upper", "center"):
         return "hook"
     if block:
-        return "title" if it.big * line / h >= prm.title_size else "label"
+        return "title" if max(it.big, it.fill_h) * line / h >= prm.title_size else "label"
     if series and pos in ("center", "lower", "bottom"):
         return "caption"
     if size >= prm.title_size or cover >= 0.3 or (alone and abs(cx - 0.5) <= 0.1 and pos in ("upper", "center", "lower")):
