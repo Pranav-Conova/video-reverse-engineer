@@ -14,6 +14,15 @@ from pathlib import Path
 
 import gradio as gr
 
+try:  # ZeroGPU Spaces need at least one @spaces.GPU function at startup.
+    import spaces
+
+    @spaces.GPU(duration=10)
+    def _zerogpu_probe() -> None:
+        """Never called: the analysis runs on CPU, so it costs no GPU quota."""
+except ImportError:  # plain CPU Space or local run
+    pass
+
 from editast.context import AnalysisConfig
 from editast.lang.printer import to_dsl
 from editast.pipeline import analyze, signals_for_report
