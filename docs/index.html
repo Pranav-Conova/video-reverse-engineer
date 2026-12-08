@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Video Reverse Engineer: turn any viral video edit into code (editast)</title>
-<meta name="description" content="Open-source, offline tool that reverse-engineers TikTok, Reels, Shorts and trailers into a timestamped Edit AST: every cut, transition, zoom, speed ramp and caption, synced to the music's BPM and beats. Re-render it with your own footage and music.">
-<meta name="keywords" content="video reverse engineer, reverse engineer video edit, viral edit analysis, beat sync detection, BPM detection, shot boundary detection, transition detection, speed ramp detection, TikTok edit, Instagram Reels, YouTube Shorts, velocity edit, CapCut template, edit template, Python, editast">
+<title>Video Reverse Engineer: turn any viral video edit into a reusable template (editast)</title>
+<meta name="description" content="Free, open-source video analyzer that reverse-engineers TikToks, Reels, Shorts and trailers into a timestamped Edit AST: scene detection, transitions, zooms, speed ramps, captions and beat sync with BPM. Reuse any edit as a video template with your own footage and music.">
+<meta name="keywords" content="video reverse engineer, reverse engineer video edit, viral edit analysis, beat sync detection, BPM detection, shot boundary detection, transition detection, speed ramp detection, TikTok edit, Instagram Reels, YouTube Shorts, velocity edit, CapCut template, video template, edit template, make a template from a video, video analyzer, scene detection, beat sync, BPM detector, Python, editast">
 <meta name="author" content="Pranav T">
 <meta name="google-site-verification" content="1T12oi-KCA9_KJzDvDJ-gi5uglWOuj0HI3LJMdacM6A" />
 <meta name="robots" content="index, follow, max-image-preview:large">
@@ -35,7 +35,7 @@
       "alternateName": "editast",
       "description": "Open-source, offline Python CLI and library that reverse-engineers any video edit (TikTok, Instagram Reels, YouTube Shorts, film trailers) into a timestamped Edit AST of cuts, transitions, camera motion, speed ramps, effects and captions, aligned to the music's BPM, beats and drop, and re-renders it as a template with new footage and music.",
       "applicationCategory": "MultimediaApplication",
-      "applicationSubCategory": "Video analysis",
+      "applicationSubCategory": "Video analysis and video templates",
       "operatingSystem": "Windows, macOS, Linux",
       "softwareRequirements": "Python 3.10+",
       "softwareVersion": "0.1.0",
@@ -55,7 +55,8 @@
         "Music BPM, beats, downbeats, drops and sections",
         "Edit pattern inference",
         "Export as JSON, EditScript and an interactive HTML report",
-        "Re-render an edit with your own clips, snapped to your song's beats"
+        "Re-render an edit with your own clips, snapped to your song's beats",
+        "Turn any edit into a reusable video template, like a CapCut template made from any video"
       ]
     },
     {
@@ -85,6 +86,16 @@
           "@type": "Question",
           "name": "How do I copy a video edit and use it with my own footage and music?",
           "acceptedAnswer": { "@type": "Answer", "text": "Analyze the edit, then run editast render on the resulting .edit.json with --clips pointing to your footage, --music pointing to your song, and --fit, which moves every cut and effect onto your song's beats and lines up the drops." }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I make a CapCut-style template from any video?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. editast analyze turns the edit into an Edit AST, which works as a template, and editast render keeps its cuts, transitions, zooms and beat timing and fills it with your own clips and song. It renders an MP4 directly; it does not create a project file for the CapCut app." }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I use Video Reverse Engineer just for scene detection, beat sync or BPM detection?",
+          "acceptedAnswer": { "@type": "Answer", "text": "Yes. Its analyzers report shot and scene boundaries with the transition type, the soundtrack's BPM, beat grid, downbeats and drops, and whether each cut lands on a beat, from the command line or from Python." }
         },
         {
           "@type": "Question",
@@ -136,7 +147,7 @@ footer{margin-top:56px;font-size:14px;color:var(--muted)}
 <main>
 <header>
 <h1>Video Reverse Engineer</h1>
-<p class="lede">Reverse-engineer any viral video edit into code you can read, diff and re-render.</p>
+<p class="lede">Reverse-engineer any viral video edit into code you can read, diff and re-render, then reuse it as a video template with your own footage and music.</p>
 <div class="btns">
 <a class="btn primary" href="https://github.com/Pranav-Conova/video-reverse-engineer">View on GitHub</a>
 <a class="btn" href="https://github.com/Pranav-Conova/video-reverse-engineer#-quick-start">Quick start</a>
@@ -164,12 +175,10 @@ footer{margin-top:56px;font-size:14px;color:var(--muted)}
 
 <section>
 <h2>Quick start</h2>
-<pre><code>git clone https://github.com/Pranav-Conova/video-reverse-engineer.git
-cd video-reverse-engineer
-pip install -e ".[ocr,fetch]"
+<pre><code>pip install "editast[ocr,fetch]"
 
 editast analyze "https://www.youtube.com/shorts/N-va3tJzyT0"</code></pre>
-<p>Re-create an edit with your own footage and music:</p>
+<p>Turn it into a template and re-create the edit with your own footage and music:</p>
 <pre><code>editast render out/viral/viral.edit.json --clips my_footage/ --music my_song.mp3 --fit -o mine.mp4</code></pre>
 </section>
 
@@ -204,6 +213,10 @@ editast analyze "https://www.youtube.com/shorts/N-va3tJzyT0"</code></pre>
 <p>Yes. It measures tempo, beats, downbeats, onsets, drops and sections, and records for every shot whether it starts on a beat and how many beats it lasts.</p>
 <h3>How do I copy a video edit and use it with my own footage and music?</h3>
 <p>Analyze the edit, then run <code>editast render</code> with <code>--clips</code>, <code>--music</code> and <code>--fit</code>. Every cut and effect moves onto your song's beats and the drops line up.</p>
+<h3>Can I make a CapCut-style template from any video?</h3>
+<p>Yes. <code>editast analyze</code> turns the edit into an Edit AST, which works as a template, and <code>editast render</code> keeps its cuts, transitions, zooms and beat timing and fills it with your clips and your song. It renders an MP4 directly; it does not create a project file for the CapCut app.</p>
+<h3>Can I use it just for scene detection, beat sync or BPM detection?</h3>
+<p>Yes. Its analyzers report shot and scene boundaries with the transition type, the soundtrack's BPM, beat grid, downbeats and drops, and whether each cut lands on a beat.</p>
 <h3>Does it need a GPU, an internet connection or an API key?</h3>
 <p>No. It runs offline on a normal CPU; internet is only needed to download a video from a URL.</p>
 <h3>How is it different from a scene-cut detector like PySceneDetect?</h3>
