@@ -17,7 +17,8 @@ keywords = [
     "speed-ramp", "camera-motion", "ocr", "captions", "edit-template",
     "video-template", "auto-editing", "ast", "abstract-syntax-tree",
     "tiktok", "youtube-shorts", "instagram-reels", "short-form-video",
-    "velocity-edit", "capcut", "ffmpeg", "opencv",
+    "velocity-edit", "capcut", "capcut-template", "video-analyzer", "bpm-detector",
+    "ffmpeg", "opencv",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
