@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "editast"
-version = "0.1.0"
+version = "0.1.1"
 description = "Video Reverse Engineer: reverse-engineer any viral video edit (TikTok, Reels, Shorts, trailers) into an Abstract Syntax Tree, and re-render it with your own footage and music."
 readme = "README.md"
 requires-python = ">=3.10"
