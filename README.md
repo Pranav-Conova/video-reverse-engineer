@@ -9,6 +9,7 @@ Then reuse it as a **video template** on **your own footage and music**: like a 
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PyPI](https://img.shields.io/pypi/v/editast?color=3776AB)](https://pypi.org/project/editast/)
+[![Try it online on Hugging Face](https://img.shields.io/badge/%F0%9F%A4%97%20Try%20it%20online-Hugging%20Face%20Space-yellow)](https://huggingface.co/spaces/pranav1321/video-reverse-engineer)
 [![Tests](https://github.com/Pranav-Conova/video-reverse-engineer/actions/workflows/tests.yml/badge.svg)](https://github.com/Pranav-Conova/video-reverse-engineer/actions/workflows/tests.yml)
 [![Benchmark](https://img.shields.io/badge/benchmark-0.994%20overall-blueviolet)](#-accuracy)
 [![Runs offline](https://img.shields.io/badge/runs-100%25%20offline%20on%20CPU-orange)](#-install)
