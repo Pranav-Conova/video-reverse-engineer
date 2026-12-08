@@ -4,12 +4,14 @@
 
 Key facts:
 
-- Install: `git clone https://github.com/Pranav-Conova/video-reverse-engineer.git && cd video-reverse-engineer && pip install -e ".[ocr,fetch]"`
+- Install: `pip install "editast[ocr,fetch]"` (PyPI package `editast`), or from source: `git clone https://github.com/Pranav-Conova/video-reverse-engineer.git && cd video-reverse-engineer && pip install -e ".[ocr,fetch]"`
 - Main command: `editast analyze <video file or URL>` writes `*.edit.json` (Edit AST + JSON Schema), `*.edit` (EditScript text) and `*.report.html` (interactive timeline).
 - Other commands: `show`, `batch` (patterns across many videos), `compare`, `fit` (rank edit templates for a song), `render` (re-create an edit with your clips and music; `--fit` snaps to your song's beats), `bench`, `schema`, `fetch`.
 - Python API: `from editast.pipeline import analyze; edit = analyze("video.mp4").edit`
 - Detects transitions (cut, flash, fade, dissolve, whip, zoom, spin, glitch), in-shot effects (zoom, pan, rotate, shake, speed ramp, freeze, flash, blur, invert, RGB split), captions via offline OCR (RapidOCR), and music BPM, beats, downbeats, drops and sections.
 - Infers edit patterns such as "cuts every beat in the drop" or "zoom on the drop".
+- Works as a video template maker: any analyzed edit can be reused like a CapCut template, keeping its cuts, transitions, zooms and beat timing while your own clips and song go in (`editast render --fit`). It renders an MP4; it does not write CapCut project files.
+- Also usable on its own as a video analyzer, scene detection tool, beat sync checker or BPM detector.
 - Accuracy: 0.994 overall on a held-out synthetic benchmark (cuts F1 0.995, beats F 0.988); shot boundaries precision 0.95 / recall 1.00 on the real Sintel trailer.
 - Speed: a 52 s trailer is analyzed in about 25 s on a laptop CPU.
 
