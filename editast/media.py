@@ -298,6 +298,7 @@ class VideoWriter:
         audio_start: float = 0.0,
         crf: int = 18,
         preset: str = "veryfast",
+        threads: int | None = None,
     ) -> None:
         if width % 2 or height % 2:
             raise MediaError("width and height must be even for yuv420p")
@@ -313,8 +314,10 @@ class VideoWriter:
         args = [ffmpeg_exe(), "-y", "-v", "error", "-nostdin",
                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
                 "-r", f"{fps:.6g}", "-i", "-",
-                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", preset,
-                "-movflags", "+faststart", str(self._video_target)]
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", preset]
+        if threads is not None:
+            args += ["-threads", str(threads)]
+        args += ["-movflags", "+faststart", str(self._video_target)]
         self._proc = subprocess.Popen(args, stdin=subprocess.PIPE, stderr=self._stderr)
 
     def write(self, frame: np.ndarray) -> None:

@@ -512,7 +512,7 @@ def test_h264_roundtrip_with_noise(tmp_path):
     frames, truth, kinds = _viral_sequence(np.random.default_rng(5))
     frames = add_noise(frames, 6.0, seed=1)
     path = tmp_path / "edit.mp4"
-    with VideoWriter(path, W, H, FPS, crf=30) as vw:
+    with VideoWriter(path, W, H, FPS, crf=30, threads=1) as vw:
         for f in frames:
             vw.write(f)
     ctx = load_context(path)
