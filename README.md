@@ -300,7 +300,7 @@ Have an idea? [Open an issue](https://github.com/Pranav-Conova/video-reverse-eng
 
 ## 🤝 Contributing
 
-Contributions are welcome, especially new analyzers, better accuracy on real-world edits, and new example datasets. Start with [CONTRIBUTING.md](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/CONTRIBUTING.md) and the [good first issues](https://github.com/Pranav-Conova/video-reverse-engineer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Questions and show-and-tell go in [Discussions](https://github.com/Pranav-Conova/video-reverse-engineer/discussions).
+Contributions are welcome, especially new analyzers, better accuracy on real-world edits, and new example datasets. New here? The pinned [start-here issue](https://github.com/Pranav-Conova/video-reverse-engineer/issues/25) lists tasks from no-code to bigger. Then read [CONTRIBUTING.md](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/CONTRIBUTING.md) and the [good first issues](https://github.com/Pranav-Conova/video-reverse-engineer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22). Questions and show-and-tell go in [Discussions](https://github.com/Pranav-Conova/video-reverse-engineer/discussions).
 
 ```bash
 python -m pytest                                  # 396 tests

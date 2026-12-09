@@ -1,0 +1,35 @@
+name: Welcome
+
+# Greets people on their first issue or pull request.
+# pull_request_target lets the bot comment on pull requests from forks. It is
+# safe here because the job never checks out or runs the pull request's code.
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/first-interaction@v1
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          issue-message: |
+            Thanks for opening your first issue here! 🎬
+
+            If it's a wrong detection, a link to the video and the time it goes wrong make it much easier to turn into a test case. Want to fix it yourself? Say so here, and see [CONTRIBUTING.md](https://github.com/Pranav-Conova/video-reverse-engineer/blob/main/CONTRIBUTING.md) and the pinned "New here?" issue for where things live.
+          pr-message: |
+            Thanks for your first pull request! 🎉
+
+            A few things that make review quick:
+            - `python -m pytest` passes locally (CI runs it on Python 3.10–3.12).
+            - New behaviour has a test.
+            - If you changed an analyzer, paste `editast bench --n 5` before and after.
+
+            Questions are welcome right here in the PR.
