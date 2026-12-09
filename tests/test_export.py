@@ -1,0 +1,168 @@
+from fractions import Fraction
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+import pytest
+
+from editast.ast.nodes import (
+    Drop, Edit, MediaInfo, Music, Section, Shot, Timeline, Transition, assign_ids, shot_id,
+)
+from editast.cli import main
+from editast.export import ExportError, export, frame_duration, to_edl, to_fcpxml
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "demo-car-edit" / "youtube_N-va3tJzyT0.edit.json"
+
+
+def _edit(fps=30.0, kinds=("cut", "dissolve"), bounds=(0.0, 1.0, 2.0, 3.0), groups=("A", "B", "A")):
+    shots = [
+        Shot(index=i, start=bounds[i], end=bounds[i + 1], frame_start=round(bounds[i] * fps),
+             frame_end=round(bounds[i + 1] * fps), source_group=groups[i])
+        for i in range(len(bounds) - 1)
+    ]
+    items = [shots[0]]
+    for i, kind in enumerate(kinds, 1):
+        t = shots[i].start
+        items += [Transition(kind=kind, start=t - 0.1, end=t + 0.1, from_shot=shot_id(i - 1), to_shot=shot_id(i)),
+                  shots[i]]
+    music = Music(bpm=120, beats=[0.0, 0.5, 1.0, 1.5, 2.0, 2.5], downbeats=[0.0, 2.0], drops=[Drop(time=2.0)])
+    edit = Edit(
+        media=MediaInfo(source="clips/my edit.mp4", duration=bounds[-1], fps=fps, width=1080, height=1920),
+        music=music,
+        timeline=Timeline(sections=[Section(role="hook", start=0.0, end=bounds[-1], items=items)]),
+    )
+    return assign_ids(edit)
+
+
+def _seconds(value):
+    assert value.endswith("s")
+    return Fraction(value[:-1])
+
+
+def test_frame_duration_snaps_ntsc_rates():
+    assert frame_duration(30) == Fraction(1, 30)
+    assert frame_duration(25.0) == Fraction(1, 25)
+    assert frame_duration(29.97) == Fraction(1001, 30000)
+    assert frame_duration(30000 / 1001) == Fraction(1001, 30000)
+    assert frame_duration(23.976) == Fraction(1001, 24000)
+    assert frame_duration(59.94) == Fraction(1001, 60000)
+    with pytest.raises(ExportError):
+        frame_duration(0)
+
+
+def test_edl_events_are_contiguous_cuts():
+    text = to_edl(_edit())
+    lines = text.splitlines()
+    assert lines[0] == "TITLE: my edit"
+    assert lines[1] == "FCM: NON-DROP FRAME"
+    events = [line.split() for line in lines if line[:3].isdigit()]
+    assert [e[0] for e in events] == ["001", "002", "003"]
+    assert [e[1] for e in events] == ["A", "B", "A"]
+    assert all(e[2:4] == ["V", "C"] for e in events)
+    # source = position in the analysed video; record starts at 01:00:00:00
+    assert events[1][4:8] == ["00:00:01:00", "00:00:02:00", "01:00:01:00", "01:00:02:00"]
+    for a, b in zip(events, events[1:]):
+        assert a[7] == b[6]  # record out == next record in
+    assert "* FROM CLIP NAME: B.mov" in lines
+
+
+def test_edl_ntsc_uses_rounded_timebase():
+    text = to_edl(_edit(fps=29.97, kinds=("cut",), bounds=(0.0, 10.01, 20.02)))
+    events = [line.split() for line in text.splitlines() if line[:3].isdigit()]
+    assert events[0][5] == "00:00:10:00"  # 300 frames at 1001/30000 s
+
+
+def test_fcpxml_structure_and_timing():
+    root = ET.fromstring(to_fcpxml(_edit(), media_dir=Path("media")))
+    assert root.tag == "fcpxml" and root.get("version") == "1.10"
+    fmt = root.find("resources/format")
+    assert fmt.get("frameDuration") == "1/30s" and fmt.get("width") == "1080"
+    assets = root.findall("resources/asset")
+    assert [a.get("name") for a in assets] == ["A", "B"]  # one placeholder per source group
+    assert all(a.find("media-rep").get("src").startswith("file:///") for a in assets)
+    assert assets[0].find("media-rep").get("src").endswith("/media/A.mov")
+
+    seq = root.find("library/event/project/sequence")
+    assert _seconds(seq.get("duration")) == 3
+    spine = seq.find("spine")
+    clips = spine.findall("asset-clip")
+    assert [_seconds(c.get("offset")) for c in clips] == [0, 1, 2]
+    assert [_seconds(c.get("start")) for c in clips] == [0, 1, 2]  # source in-point = original time
+    assert all(_seconds(c.get("duration")) == 1 for c in clips)
+    assert [c.get("ref") for c in clips] == [assets[0].get("id"), assets[1].get("id"), assets[0].get("id")]
+
+
+def test_fcpxml_dissolve_becomes_transition_and_cut_does_not():
+    spine = ET.fromstring(to_fcpxml(_edit(kinds=("cut", "dissolve")))).find("library/event/project/sequence/spine")
+    tags = [el.tag for el in spine]
+    assert tags == ["asset-clip", "asset-clip", "transition", "asset-clip"]
+    tr = spine.find("transition")
+    assert _seconds(tr.get("duration")) == Fraction(6, 30)  # detected 0.2 s span
+    assert _seconds(tr.get("offset")) == 2 - Fraction(3, 30)  # centred on the cut
+    assert tr.find("filter-video").get("name") == "Cross Dissolve"
+
+
+def test_fcpxml_markers():
+    root = ET.fromstring(to_fcpxml(_edit(kinds=("whip", "cut"))))
+    clips = root.findall("library/event/project/sequence/spine/asset-clip")
+    markers = {(_seconds(m.get("start")), m.tag, m.get("value")) for c in clips for m in c}
+    assert (0, "chapter-marker", "Hook / Downbeat") in markers
+    assert (Fraction(1, 2), "marker", "Beat") in markers
+    assert (2, "chapter-marker", "Drop / Downbeat") in markers
+    assert any(v == "whip transition" for _, _, v in markers)
+    for clip in clips:  # each marker sits inside its clip's source range
+        start, dur = _seconds(clip.get("start")), _seconds(clip.get("duration"))
+        assert all(start <= _seconds(m.get("start")) < start + dur for m in clip)
+
+    plain = ET.fromstring(to_fcpxml(_edit(), beat_markers=False))
+    values = [m.get("value") for m in plain.iter() if m.tag in ("marker", "chapter-marker")]
+    assert "Beat" not in values and "Drop" in values
+
+
+def test_fcpxml_fills_holes_with_gaps():
+    edit = _edit(kinds=("cut",), bounds=(0.0, 1.0, 2.0), groups=("A", None))
+    edit.timeline.sections[0].items[-1].start = 1.5  # second shot starts late
+    spine = ET.fromstring(to_fcpxml(edit)).find("library/event/project/sequence/spine")
+    assert [el.tag for el in spine] == ["asset-clip", "gap", "asset-clip"]
+    assert _seconds(spine.find("gap").get("duration")) == Fraction(1, 2)
+    assert spine.findall("asset-clip")[1].get("name") == "s2 (SRC)"
+
+
+def test_ntsc_times_are_whole_frames():
+    root = ET.fromstring(to_fcpxml(_edit(fps=29.97, bounds=(0.0, 1.2, 2.5, 3.7))))
+    fd = Fraction(1001, 30000)
+    for el in root.iter():
+        for key in ("offset", "start", "duration"):
+            if el.get(key):
+                assert (_seconds(el.get(key)) / fd).denominator == 1, (el.tag, key, el.get(key))
+
+
+def test_export_rejects_empty_edit_and_unknown_format():
+    with pytest.raises(ExportError):
+        to_edl(Edit())
+    with pytest.raises(ExportError):
+        export(_edit(), "aaf")
+
+
+def test_example_edit_exports(tmp_path):
+    edit = Edit.load(EXAMPLE)
+    root = ET.fromstring(to_fcpxml(edit))
+    clips = root.findall("library/event/project/sequence/spine/asset-clip")
+    assert len(clips) == len(edit.shots())
+    assert sum(_seconds(c.get("duration")) for c in clips) == _seconds(
+        root.find("library/event/project/sequence").get("duration"))
+    events = [line for line in to_edl(edit).splitlines() if line[:3].isdigit()]
+    assert len(events) == len(edit.shots())
+
+
+def test_cli_export(tmp_path, capsys):
+    src = tmp_path / "clip.edit.json"
+    _edit().save(src)
+    assert main(["export", str(src)]) == 0
+    assert (tmp_path / "clip.fcpxml").is_file()
+    out = tmp_path / "x" / "t.edl"
+    assert main(["export", str(src), "-f", "edl", "-o", str(out), "--title", "My cut"]) == 0
+    assert out.read_text(encoding="utf-8").startswith("TITLE: My cut\n")
+    assert "A.mov, B.mov" in capsys.readouterr().err
+    empty = tmp_path / "empty.edit.json"
+    Edit().save(empty)
+    assert main(["export", str(empty)]) == 1

@@ -12,6 +12,7 @@ Commands
 ``schema``              JSON schema of the Edit AST.
 ``fetch URL``           download a video with yt-dlp.
 ``batch INPUTS...``     analyse many videos and summarise what their edits have in common.
+``export FILE``         write an edit as a timeline for editing apps (FCPXML or CMX 3600 EDL).
 
 Optional parts (EditScript, reports, renderer, benchmark, analyzers) are
 imported inside the commands that need them, so one broken module only
@@ -419,6 +420,26 @@ def cmd_bench(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def cmd_export(args: argparse.Namespace, ui: _Ui) -> int:
+    exporter = _require("editast.export", "timeline export")
+    edit = _load_edit(args.file)
+    src = Path(args.file)
+    out = Path(args.output) if args.output else src.with_name(f"{_stem(src)}.{args.format}")
+    media_dir = Path(args.media_dir) if args.media_dir else out.parent
+    try:
+        text = exporter.export(edit, args.format, fps=args.fps, title=args.title,
+                               media_dir=media_dir, beat_markers=not args.no_beats)
+    except exporter.ExportError as exc:
+        raise CliError(str(exc)) from exc
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text, encoding="utf-8")
+    groups = sorted({s.source_group or exporter.PLACEHOLDER_GROUP for s in edit.shots()})
+    ui.out.print(Text(f"wrote {out}"))
+    ui.info(f"relink the placeholder clips to your footage: "
+            f"{', '.join(g + exporter.PLACEHOLDER_EXT for g in groups)}")
+    return 0
+
+
 def cmd_compare(args: argparse.Namespace, ui: _Ui) -> int:
     evaluate = _require("editast.bench.evaluate", "comparing edits")
     a, b = _load_edit(args.a), _load_edit(args.b)
@@ -580,6 +601,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("b", metavar="B")
     p.add_argument("--truth", action="store_true", help="treat A as the ground truth and print the full report")
     p.set_defaults(func=cmd_compare)
+
+    p = sub.add_parser("export", help="write an edit as an FCPXML or EDL timeline (Resolve, Premiere, Final Cut)")
+    p.add_argument("file", help="edit file (.json or .edit)")
+    p.add_argument("--format", "-f", choices=("fcpxml", "edl"), default="fcpxml",
+                   help="fcpxml: clips, dissolves and markers; edl: CMX 3600, cuts only (default fcpxml)")
+    p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
+    p.add_argument("--fps", type=float, metavar="F", help="timeline frame rate (default: the source's)")
+    p.add_argument("--title", help="timeline name (default: the source's name)")
+    p.add_argument("--media-dir", metavar="DIR",
+                   help="FCPXML: folder the placeholder clips point to (default: the output's folder)")
+    p.add_argument("--no-beats", action="store_true", help="FCPXML: no markers on beats")
+    p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("schema", help="print the Edit JSON schema")
     p.add_argument("-o", "--output", metavar="FILE")

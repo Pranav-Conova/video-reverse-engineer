@@ -1,0 +1,295 @@
+"""Export an Edit AST as a timeline that editing apps can open.
+
+Two formats:
+
+``edl``     CMX 3600 EDL: cuts only. Opens almost everywhere (DaVinci Resolve,
+            Premiere Pro, Avid, Final Cut via converters).
+``fcpxml``  FCPXML 1.10: clips, cross-dissolves for dissolves and fades, and
+            markers on sections, beats, the drop and styled transitions.
+            Opens in DaVinci Resolve and Final Cut Pro. Premiere Pro reads
+            only the older FCP 7 XML, so use the EDL there.
+
+Every shot becomes a clip from a placeholder source named after the shot's
+``source_group`` (``A``, ``B`` ...). Shots without a group use ``SRC``. The
+clip's source in-point is the shot's time in the analysed video, so the
+timeline replays the original edit when the placeholders are relinked to the
+original video, and becomes a template when they are relinked to new footage.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
+from typing import Literal, Optional
+from urllib.parse import quote
+from xml.etree import ElementTree as ET
+
+from editast.ast.nodes import Edit, Shot, Transition
+
+ExportFormat = Literal["edl", "fcpxml"]
+FORMATS: tuple[ExportFormat, ...] = ("edl", "fcpxml")
+
+#: Transition kinds exported as a cross-dissolve in FCPXML. Other styled
+#: transitions (whip, zoom, spin ...) are effects an editor rebuilds by hand,
+#: so they become markers instead.
+DISSOLVE_KINDS = frozenset({"dissolve", "fade_black", "fade_white"})
+
+#: Final Cut Pro's built-in Cross Dissolve.
+CROSS_DISSOLVE_UID = "FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265"
+
+PLACEHOLDER_GROUP = "SRC"
+PLACEHOLDER_EXT = ".mov"
+
+
+class ExportError(ValueError):
+    """The edit cannot be exported (for example, it has no shots)."""
+
+
+# --------------------------------------------------------------------------- frame grid
+
+
+def frame_duration(fps: float) -> Fraction:
+    """Exact frame duration for a frame rate, snapping NTSC rates to x/1001.
+
+    >>> frame_duration(29.97), frame_duration(30), frame_duration(23.976)
+    (Fraction(1001, 30000), Fraction(1, 30), Fraction(1001, 24000))
+    """
+    if fps <= 0:
+        raise ExportError(f"frame rate must be positive, got {fps}")
+    base = round(fps * 1.001)
+    if base > 0 and abs(fps - base / 1.001) < 0.005 and abs(fps - base) > 0.005:
+        return Fraction(1001, base * 1000)
+    return Fraction(1, max(1, round(fps)))
+
+
+@dataclass(frozen=True)
+class _Clip:
+    shot: Shot
+    group: str
+    start: int  # timeline frame, inclusive
+    end: int  # timeline frame, exclusive
+
+    @property
+    def length(self) -> int:
+        return self.end - self.start
+
+
+def _group(shot: Shot) -> str:
+    return (shot.source_group or PLACEHOLDER_GROUP).strip() or PLACEHOLDER_GROUP
+
+
+def _clips(edit: Edit, fd: Fraction) -> list[_Clip]:
+    """Shots snapped to the frame grid; shots shorter than one frame are dropped."""
+    shots = sorted(edit.shots(), key=lambda s: s.start)
+    if not shots:
+        raise ExportError("the edit has no shots to export")
+    clips = []
+    for shot in shots:
+        start = round(Fraction(shot.start) / fd)
+        end = round(Fraction(shot.end) / fd)
+        if end > start:
+            clips.append(_Clip(shot, _group(shot), start, end))
+    if not clips:
+        raise ExportError("every shot is shorter than one frame")
+    return clips
+
+
+def _timeline_fps(edit: Edit, fps: Optional[float]) -> float:
+    return fps or edit.media.fps or edit.media.analysis_fps or 30.0
+
+
+def _title(edit: Edit, title: Optional[str]) -> str:
+    if title:
+        return title
+    source = edit.media.source.rstrip("/\\")
+    name = source.replace("\\", "/").rsplit("/", 1)[-1] if source else ""
+    return Path(name).stem or name or "editast"
+
+
+# --------------------------------------------------------------------------- EDL
+
+
+def _timecode(frame: int, base: int) -> str:
+    seconds, ff = divmod(frame, base)
+    minutes, ss = divmod(seconds, 60)
+    hh, mm = divmod(minutes, 60)
+    return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
+
+
+def _reel(group: str) -> str:
+    """CMX 3600 reel names: at most 8 characters, letters, digits and underscores."""
+    cleaned = "".join(c if c.isalnum() else "_" for c in group.upper())
+    return (cleaned or PLACEHOLDER_GROUP)[:8]
+
+
+def to_edl(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
+           record_start: str = "01:00:00:00") -> str:
+    """Return the edit as a CMX 3600 EDL (cuts only, non-drop-frame timecode).
+
+    The source timecode of each event is the shot's position in the analysed
+    video, starting at 00:00:00:00.
+    """
+    rate = _timeline_fps(edit, fps)
+    fd = frame_duration(rate)
+    base = round(1 / fd)  # NTSC rates count frames at the rounded rate (NDF)
+    clips = _clips(edit, fd)
+    hh, mm, ss, ff = (int(p) for p in record_start.split(":"))
+    rec0 = ((hh * 60 + mm) * 60 + ss) * base + ff
+    lines = [f"TITLE: {_title(edit, title)[:70]}", "FCM: NON-DROP FRAME", ""]
+    for n, clip in enumerate(clips, 1):
+        src_in, src_out = clip.start, clip.end
+        rec_in, rec_out = rec0 + clip.start, rec0 + clip.end
+        lines.append(
+            f"{n:03d}  {_reel(clip.group):<8} V     C        "
+            f"{_timecode(src_in, base)} {_timecode(src_out, base)} "
+            f"{_timecode(rec_in, base)} {_timecode(rec_out, base)}"
+        )
+        lines.append(f"* FROM CLIP NAME: {clip.group}{PLACEHOLDER_EXT}")
+        lines.append(f"* COMMENT: {clip.shot.id or f's{n}'}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- FCPXML
+
+
+def _t(frames: int, fd: Fraction) -> str:
+    """Rational FCPXML time for a whole number of frames, e.g. ``36/30s``."""
+    if frames == 0:
+        return "0s"
+    value = frames * fd
+    if value.denominator == 1:
+        return f"{value.numerator}s"
+    # Keep the frame denominator (FCP expects multiples of the frame duration).
+    return f"{frames * fd.numerator}/{fd.denominator}s"
+
+
+def _media_url(media_dir: Path, group: str) -> str:
+    posix = (media_dir / f"{group}{PLACEHOLDER_EXT}").resolve().as_posix()
+    if not posix.startswith("/"):  # Windows drive path: C:/...
+        posix = "/" + posix
+    return "file://" + quote(posix, safe="/:")
+
+
+def _transition_frames(tr: Transition, fd: Fraction, clips_by_id: dict[str, _Clip]) -> int:
+    """Dissolve length in frames: the detected span, at least 2 and at most what both clips allow."""
+    frames = max(2, round(Fraction(tr.end - tr.start) / fd))
+    a, b = clips_by_id.get(tr.from_shot or ""), clips_by_id.get(tr.to_shot or "")
+    if a and b:
+        frames = min(frames, a.length, b.length)
+    return frames
+
+
+def to_fcpxml(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
+              media_dir: Optional[Path] = None, beat_markers: bool = True) -> str:
+    """Return the edit as an FCPXML 1.10 document.
+
+    ``media_dir`` is where the placeholder sources (``A.mov``, ``B.mov`` ...)
+    are expected; they do not have to exist, the app shows them as offline
+    media to relink. Defaults to the current folder.
+    """
+    rate = _timeline_fps(edit, fps)
+    fd = frame_duration(rate)
+    clips = _clips(edit, fd)
+    name = _title(edit, title)
+    media_dir = Path(media_dir) if media_dir is not None else Path.cwd()
+    total = clips[-1].end
+    source_frames = max(total, round(Fraction(edit.media.duration) / fd))
+    width = edit.media.width or 1080
+    height = edit.media.height or 1920
+
+    root = ET.Element("fcpxml", version="1.10")
+    resources = ET.SubElement(root, "resources")
+    ET.SubElement(resources, "format", id="r1", frameDuration=_t(1, fd), width=str(width), height=str(height))
+    ET.SubElement(resources, "effect", id="r2", name="Cross Dissolve", uid=CROSS_DISSOLVE_UID)
+    asset_ids: dict[str, str] = {}
+    for clip in clips:
+        if clip.group in asset_ids:
+            continue
+        asset_id = f"r{3 + len(asset_ids)}"
+        asset_ids[clip.group] = asset_id
+        asset = ET.SubElement(resources, "asset", id=asset_id, name=clip.group, start="0s",
+                              duration=_t(source_frames, fd), hasVideo="1", format="r1",
+                              videoSources="1")
+        ET.SubElement(asset, "media-rep", kind="original-media", src=_media_url(media_dir, clip.group))
+
+    library = ET.SubElement(root, "library")
+    event = ET.SubElement(library, "event", name=name)
+    project = ET.SubElement(event, "project", name=name)
+    sequence = ET.SubElement(project, "sequence", format="r1", duration=_t(total, fd),
+                             tcStart="0s", tcFormat="NDF")
+    spine = ET.SubElement(sequence, "spine")
+
+    markers = _markers(edit, fd, beat_markers)
+    clips_by_id = {c.shot.id: c for c in clips if c.shot.id}
+    dissolves = {
+        tr.to_shot: tr for tr in edit.transitions()
+        if tr.kind in DISSOLVE_KINDS and tr.to_shot in clips_by_id and tr.from_shot in clips_by_id
+    }
+    cursor = 0
+    for i, clip in enumerate(clips):
+        if clip.start > cursor:  # hole in the analysed timeline
+            ET.SubElement(spine, "gap", name="Gap", offset=_t(cursor, fd), start="0s",
+                          duration=_t(clip.start - cursor, fd))
+        tr = dissolves.get(clip.shot.id) if i else None
+        if tr is not None and clips[i - 1].end == clip.start:
+            frames = _transition_frames(tr, fd, clips_by_id)
+            half = frames // 2
+            transition = ET.SubElement(spine, "transition", name="Cross Dissolve",
+                                       offset=_t(clip.start - half, fd), duration=_t(frames, fd))
+            ET.SubElement(transition, "filter-video", ref="r2", name="Cross Dissolve")
+        el = ET.SubElement(spine, "asset-clip", ref=asset_ids[clip.group], offset=_t(clip.start, fd),
+                           name=f"{clip.shot.id or f's{i + 1}'} ({clip.group})",
+                           start=_t(clip.start, fd), duration=_t(clip.length, fd), format="r1",
+                           tcFormat="NDF")
+        # Clip-local marker time = source time, and source start == timeline offset here.
+        for frame, value, chapter in markers:
+            if clip.start <= frame < clip.end:
+                tag = "chapter-marker" if chapter else "marker"
+                ET.SubElement(el, tag, start=_t(frame, fd), duration=_t(1, fd), value=value)
+        cursor = clip.end
+
+    ET.indent(root, space="  ")
+    body = ET.tostring(root, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n\n' + body + "\n"
+
+
+def _markers(edit: Edit, fd: Fraction, beats: bool) -> list[tuple[int, str, bool]]:
+    """``(frame, label, is_chapter)`` for sections, the drop, styled transitions and beats."""
+    out: dict[int, tuple[list[str], bool]] = {}
+
+    def add(t: float, label: str, chapter: bool = False) -> None:
+        frame = round(Fraction(t) / fd)
+        labels, was_chapter = out.setdefault(frame, ([], False))
+        if label not in labels:
+            labels.append(label)
+        out[frame] = (labels, was_chapter or chapter)
+
+    for section in edit.timeline.sections:
+        add(section.start, section.role.capitalize(), chapter=True)
+    for tr in edit.transitions():
+        if tr.kind not in DISSOLVE_KINDS and tr.kind not in ("cut", "unknown"):
+            add(tr.start, f"{tr.kind} transition")
+    if edit.music is not None:
+        for drop in edit.music.drops:
+            add(drop.time, "Drop", chapter=True)
+        if beats:
+            downbeats = {round(Fraction(t) / fd) for t in edit.music.downbeats}
+            for t in edit.music.beats:
+                add(t, "Downbeat" if round(Fraction(t) / fd) in downbeats else "Beat")
+    return [(frame, " / ".join(labels), chapter) for frame, (labels, chapter) in sorted(out.items())]
+
+
+# --------------------------------------------------------------------------- entry point
+
+
+def export(edit: Edit, fmt: ExportFormat, **kwargs) -> str:
+    """Render ``edit`` in ``fmt`` (``"edl"`` or ``"fcpxml"``)."""
+    if fmt == "edl":
+        kwargs.pop("media_dir", None)
+        kwargs.pop("beat_markers", None)
+        return to_edl(edit, **kwargs)
+    if fmt == "fcpxml":
+        return to_fcpxml(edit, **kwargs)
+    raise ExportError(f"unknown export format {fmt!r}; choose one of {', '.join(FORMATS)}")
