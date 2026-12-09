@@ -153,6 +153,7 @@ editast batch videos/ -o out/batch  # what do many viral edits have in common?
 editast compare a.edit.json b.edit.json             # structural similarity of two edits
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
 editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
+editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f edl for Premiere)
 editast bench --n 5                 # score the analyzers on synthetic ground truth
 editast schema -o edit.schema.json  # JSON Schema of the Edit AST
 ```
@@ -174,6 +175,19 @@ Not sure which edit suits your song? Give `fit` a folder of analysed edits and i
 editast fit my_song.mp3 examples/youtube-car-edits -o out/fit
 editast render out/fit/my_song.<best>.edit.json --clips my_footage/ --music my_song.mp3 --music-start <S> -o mine.mp4
 ```
+
+### 🎬 Open the edit in DaVinci Resolve, Premiere or Final Cut
+
+```bash
+editast export out/viral/viral.edit.json                 # FCPXML: clips, dissolves, markers on beats and the drop
+editast export out/viral/viral.edit.json -f edl          # CMX 3600 EDL: cuts only, opens almost anywhere
+```
+
+Every shot becomes a clip on the timeline. Its source is an offline placeholder named after the shot's source group (`A.mov`, `B.mov` ...): shots that look like the same footage share a placeholder. Relink the placeholders to your own clips and the edit becomes a template you can finish by hand. Relink them all to the original video and the timeline replays the original edit, because each clip starts at the shot's time in that video. Your own clips must be at least as long as the original video for that to line up; otherwise slip each clip after relinking.
+
+Section starts (hook, build, drop) and the drop are chapter markers. Beats and styled transitions (whip, zoom, spin ...) are markers, so you can rebuild them in your editor. Dissolves and fades become cross-dissolves.
+
+In DaVinci Resolve use **File > Import > Timeline**. Final Cut Pro opens the FCPXML directly. Premiere Pro cannot read FCPXML: import the EDL with **File > Import**.
 
 ### 🐍 Use it from Python
 
@@ -293,7 +307,8 @@ The current folder is mounted at `/work`, the container's working directory, so 
 - [ ] Glitch transitions detected as one transition, not many tiny shots
 - [ ] Off-beat lock detection in the beat tracker
 - [ ] Separate scene text (licence plates, signs) from editor overlays
-- [ ] Export to editing apps (Premiere / DaVinci Resolve / CapCut timelines)
+- [x] Export to editing apps: FCPXML and EDL (`editast export`)
+- [ ] CapCut project export
 - [ ] Hosted web demo: paste a link, get the report
 
 Have an idea? [Open an issue](https://github.com/Pranav-Conova/video-reverse-engineer/issues).
@@ -326,7 +341,7 @@ Analyze the edit, then render it with your clips: `editast render viral.edit.jso
 
 ### Can I make a CapCut-style template from any video?
 
-Yes, that is what `analyze` followed by `render` does. `editast analyze` turns the edit into an Edit AST, which works as a template: `editast render` keeps its cuts, transitions, zooms and beat timing and fills it with your clips and your song. It renders an MP4 directly; it does not create a project file for the CapCut app (export to editing apps is on the [roadmap](#%EF%B8%8F-roadmap)).
+Yes, that is what `analyze` followed by `render` does. `editast analyze` turns the edit into an Edit AST, which works as a template: `editast render` keeps its cuts, transitions, zooms and beat timing and fills it with your clips and your song. It renders an MP4 directly; it does not create a project file for the CapCut app. To finish the edit in DaVinci Resolve, Final Cut or Premiere instead, `editast export` writes it as an FCPXML or EDL timeline.
 
 ### Can I use it just for scene detection, beat sync or BPM detection?
 
