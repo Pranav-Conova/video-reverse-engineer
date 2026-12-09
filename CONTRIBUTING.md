@@ -9,7 +9,7 @@ You don't need to be a computer-vision expert. Some of the most useful contribut
 - **Docs and install fixes** for your OS.
 - **New analyzers or better accuracy** on an existing one.
 
-Look for issues labelled [`good first issue`](https://github.com/Pranav-Conova/video-reverse-engineer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [`help wanted`](https://github.com/Pranav-Conova/video-reverse-engineer/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22). Comment on an issue before you start so nobody duplicates work.
+New here? The pinned [start-here issue](https://github.com/Pranav-Conova/video-reverse-engineer/issues/25) sorts open tasks from no-code to bigger. Or look for issues labelled [`good first issue`](https://github.com/Pranav-Conova/video-reverse-engineer/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) or [`help wanted`](https://github.com/Pranav-Conova/video-reverse-engineer/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22). Comment on an issue before you start so nobody duplicates work.
 
 ## Set up
 
