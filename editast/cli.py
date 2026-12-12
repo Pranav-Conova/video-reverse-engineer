@@ -268,7 +268,11 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
     if (args.retime or args.fit) and music is None:
         raise CliError(f"{'--fit' if args.fit else '--retime'} needs --music")
     music_start = args.music_start
+    if music_start is not None and music is None:
+        raise CliError("--music-start needs --music")
     if args.fit:
+        if music_start is not None:
+            ui.warn(f"--fit sets its own music start, so --music-start {music_start:g} is ignored")
         fitted = _fit_one(edit, _song(music), _stem(Path(args.template)), ui)
         edit, music_start = fitted.edit, fitted.song_start
     elif args.retime:
@@ -277,6 +281,8 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
         old = edit.music.bpm if edit.music is not None else None
         ui.info(f"retiming {f'{old:.1f}' if old else 'the edit'} -> {song.bpm:.1f} BPM (first beat {offset:.2f} s)")
         edit = compiler.retime_edit(edit, float(song.bpm), float(offset))
+    if music_start is None:
+        music_start = 0.0
     out = Path(args.output) if args.output else Path("out") / f"{_stem(Path(args.template))}.render.mp4"
     path = compiler.render_edit(edit, clips, out, music=music, size=args.size, fps=args.fps,
                                 progress=ui.progress("render"), music_start=music_start)
@@ -574,7 +580,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--retime", action="store_true", help="move the edit onto the tempo grid of --music")
     p.add_argument("--fit", action="store_true",
                    help="fit the edit to --music: its tempo grid, with the edit's drop on a drop of the song")
-    p.add_argument("--music-start", type=float, default=0.0, metavar="S",
+    p.add_argument("--music-start", type=float, default=None, metavar="S",
                    help="start --music S seconds in (as printed by `editast fit`)")
     p.add_argument("-o", "--output", metavar="OUT.mp4", help="output video (default ./out/<template>.render.mp4)")
     p.add_argument("--size", type=_parse_size, metavar="WxH", help="output size, e.g. 1080x1920")
