@@ -25,6 +25,7 @@ import argparse
 import importlib
 import json
 import logging
+import math
 import sys
 import time
 from pathlib import Path
@@ -118,6 +119,26 @@ def _parse_size(value: str) -> tuple[int, int]:
     if w <= 0 or h <= 0:
         raise argparse.ArgumentTypeError("width and height must be positive")
     return w, h
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a positive integer") from exc
+    if number <= 0:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
+
+
+def _positive_float(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected a finite positive number") from exc
+    if not math.isfinite(number) or number <= 0:
+        raise argparse.ArgumentTypeError("expected a finite positive number")
+    return number
 
 
 def _config(args: argparse.Namespace) -> AnalysisConfig:
@@ -550,10 +571,10 @@ def build_parser() -> argparse.ArgumentParser:
     analysis.add_argument("--no-text", action="store_true", help="skip text overlay detection")
     analysis.add_argument("--no-ocr", action="store_true", help="detect text boxes without reading them")
     analysis.add_argument("--no-audio", action="store_true", help="skip music analysis")
-    analysis.add_argument("--long-side", type=int, default=defaults.analysis_long_side, metavar="N",
+    analysis.add_argument("--long-side", type=_positive_int, default=defaults.analysis_long_side, metavar="N",
                           help=f"analysis resolution, long side in px (default {defaults.analysis_long_side})")
-    analysis.add_argument("--fps", type=float, default=None, metavar="F", help="analysis frame rate (default: source)")
-    analysis.add_argument("--max-duration", type=float, default=defaults.max_duration, metavar="S",
+    analysis.add_argument("--fps", type=_positive_float, default=None, metavar="F", help="analysis frame rate (default: source)")
+    analysis.add_argument("--max-duration", type=_positive_float, default=defaults.max_duration, metavar="S",
                           help=f"analyse at most S seconds (default {defaults.max_duration:g})")
     analysis.add_argument("--quiet", "-q", action="store_true", help="only print results and warnings")
 
@@ -578,7 +599,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="start --music S seconds in (as printed by `editast fit`)")
     p.add_argument("-o", "--output", metavar="OUT.mp4", help="output video (default ./out/<template>.render.mp4)")
     p.add_argument("--size", type=_parse_size, metavar="WxH", help="output size, e.g. 1080x1920")
-    p.add_argument("--fps", type=float, metavar="F", help="output frame rate")
+    p.add_argument("--fps", type=_positive_float, metavar="F", help="output frame rate")
     p.set_defaults(func=cmd_render)
 
     p = sub.add_parser("fit", help="fit edit templates to a song and write the best fit's AST")
@@ -607,7 +628,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--format", "-f", choices=("fcpxml", "edl"), default="fcpxml",
                    help="fcpxml: clips, dissolves and markers; edl: CMX 3600, cuts only (default fcpxml)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
-    p.add_argument("--fps", type=float, metavar="F", help="timeline frame rate (default: the source's)")
+    p.add_argument("--fps", type=_positive_float, metavar="F", help="timeline frame rate (default: the source's)")
     p.add_argument("--title", help="timeline name (default: the source's name)")
     p.add_argument("--media-dir", metavar="DIR",
                    help="FCPXML: folder the placeholder clips point to (default: the output's folder)")
