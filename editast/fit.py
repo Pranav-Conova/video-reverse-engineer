@@ -61,6 +61,7 @@ class Fit:
     cost: float
     template: str = ""
     notes: list[str] = field(default_factory=list)
+    template_bpm: float = 0.0  # the template's own tempo, before fitting (0 when unknown)
 
 
 def analyze_song(path: str | Path, config: Optional[AnalysisConfig] = None) -> Song:
@@ -195,7 +196,8 @@ def fit_edit(template: Edit, song: Song, name: str = "", config: Optional[Analys
         "drop": None if math.isnan(drop) else round(drop, 4), "cost": round(cost, 4)}}
     edit.media.source = song.source or edit.media.source
     return Fit(edit=edit, song_start=s, tempo=tempo, drop=None if math.isnan(drop) else drop,
-               trimmed=trimmed, overrun=overrun, cost=cost, template=name, notes=notes)
+               trimmed=trimmed, overrun=overrun, cost=cost, template=name, notes=notes,
+               template_bpm=float(tm.bpm))
 
 
 def best_fit(templates: Sequence[tuple[str, Edit]], song: Song,
