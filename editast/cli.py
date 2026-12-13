@@ -82,6 +82,46 @@ def _stem(path: Path) -> str:
     return path.stem
 
 
+def _template_names(paths: Sequence[Path]) -> list[str]:
+    """Display name for each template path.
+
+    The file stem, unless two paths share it (``x/viral.edit.json`` and
+    ``y/viral.edit.json``): those get the shortest distinguishing path suffix
+    (``x/viral``, ``y/viral``) so rows in a ranking can be told apart.
+    """
+    stems = [_stem(path) for path in paths]
+    names = list(stems)
+    groups: dict[str, list[int]] = {}
+    for i, stem in enumerate(stems):
+        groups.setdefault(stem, []).append(i)
+
+    def suffix(path: Path, depth: int) -> str:
+        parts = [*path.parent.parts, _stem(path)]
+        tail = parts[-depth:]
+        return "/" + "/".join(tail[1:]) if tail[0] == "/" else "/".join(tail)
+
+    for indexes in groups.values():
+        if len(indexes) == 1:
+            continue
+        chosen: Optional[list[str]] = None
+        max_depth = max(len(paths[i].parent.parts) + 1 for i in indexes)
+        for depth in range(2, max_depth + 1):
+            cand = [suffix(paths[i], depth) for i in indexes]
+            if len(set(cand)) == len(cand):
+                chosen = cand
+                break
+        if chosen is None:  # same folder and stem (differing extension, or repeated)
+            chosen = [str(paths[i]) for i in indexes]
+        for i, name in zip(indexes, chosen):
+            names[i] = name
+    seen: dict[str, int] = {}
+    for i, name in enumerate(names):
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            names[i] = f"{name} ({seen[name]})"
+    return names
+
+
 def _load_edit(path_like: str) -> Edit:
     path = Path(path_like)
     if not path.is_file():
@@ -319,25 +359,25 @@ def cmd_fit(args: argparse.Namespace, ui: _Ui) -> int:
     music = Path(args.song)
     if not music.is_file():
         raise CliError(f"no such music file: {music}")
-    templates = [(_stem(path), _load_edit(str(path))) for path in _collect_edits(args.templates)]
+    paths = _collect_edits(args.templates)
+    templates = [(name, _load_edit(str(path))) for name, path in zip(_template_names(paths), paths)]
     if not templates:
         raise CliError("no edit files (.edit.json or .edit) in the templates given")
     song = _song(music)
     fits = fit.best_fit(templates, song)
     if not fits:
         raise CliError("none of the templates has a tempo to fit")
-    bpm = {name: e.music.bpm for name, e in templates if e.music is not None}
     table = Table(box=box.SIMPLE, title=f"Templates fitted to {music.name}")
     for col in ("template", "cost", "BPM", "song from", "drop", "trimmed", "past song end"):
         table.add_column(col, justify="left" if col == "template" else "right", no_wrap=True)
     for f in fits[: args.top]:
-        table.add_row(escape(f.template), f"{f.cost:.2f}", f"{bpm[f.template]:.0f} -> {f.tempo:.0f}",
+        table.add_row(escape(f.template), f"{f.cost:.2f}", f"{f.template_bpm:.0f} -> {f.tempo:.0f}",
                       f"{f.song_start:.2f} s", f"{f.drop:.2f} s" if f.drop is not None else "-",
                       f"{f.trimmed:.2f} s", f"{f.overrun:.2f} s")
     ui.out.print(table)
     best = fits[0]
     _report_fit(best, song, ui)
-    stem = f"{_stem(music)}.{best.template}"
+    stem = f"{_stem(music)}.{_stem(Path(best.template)) if best.template else 'template'}"
     out_dir = Path(args.output) if args.output else Path("out") / "fit"
     written = [best.edit.save(out_dir / f"{stem}.edit.json")]
     try:
