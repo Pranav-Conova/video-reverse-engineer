@@ -205,6 +205,40 @@ def test_cli_fit_writes_the_best_template_for_a_song(tmp_path, capsys):
     assert sum(on) >= 0.8 * len(on)
 
 
+# --------------------------------------------------------------------------- CLI render validation
+
+
+def test_cli_render_rejects_music_start_without_music(tmp_path, capsys):
+    template().save(tmp_path / "t.edit.json")
+    (tmp_path / "clip.mp4").write_bytes(b"not read")
+    assert main(["render", str(tmp_path / "t.edit.json"), "--clips", str(tmp_path / "clip.mp4"),
+                 "--music-start", "99", "-o", str(tmp_path / "r.mp4")]) == 1
+    assert "--music-start needs --music" in capsys.readouterr().err
+    assert not (tmp_path / "r.mp4").exists()
+
+
+def test_cli_render_warns_when_fit_overrides_music_start(tmp_path, capsys, monkeypatch):
+    template().save(tmp_path / "t.edit.json")
+    (tmp_path / "clip.mp4").write_bytes(b"not read")
+    (tmp_path / "song.wav").write_bytes(b"not read")
+    fitted = type("Fitted", (), {"edit": template(), "song_start": 12.3})()
+    monkeypatch.setattr("editast.cli._song", lambda *args, **kwargs: object())
+    monkeypatch.setattr("editast.cli._fit_one", lambda *args, **kwargs: fitted)
+    seen = {}
+
+    def fake_render(edit, clips, out, **kwargs):
+        seen.update(kwargs)
+        return out
+
+    monkeypatch.setattr("editast.render.compiler.render_edit", fake_render)
+    assert main(["render", str(tmp_path / "t.edit.json"), "--clips", str(tmp_path / "clip.mp4"),
+                 "--fit", "--music", str(tmp_path / "song.wav"), "--music-start", "5",
+                 "-o", str(tmp_path / "r.mp4")]) == 0
+    err = capsys.readouterr().err
+    assert "warning:" in err and "--fit" in err and "--music-start 5 is ignored" in err
+    assert seen["music_start"] == 12.3
+
+
 def test_cli_fit_distinguishes_templates_that_share_a_file_name(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("COLUMNS", "200")
     song = write_wav(tmp_path / "track.wav", synth.click_track(120.0, 30.0, SR, offset=0.2, drop_at=12.2), SR)
