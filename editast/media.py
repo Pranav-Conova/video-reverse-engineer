@@ -324,12 +324,34 @@ class VideoWriter:
         if frame.shape != (self.height, self.width, 3) or frame.dtype != np.uint8:
             raise MediaError(f"expected ({self.height}, {self.width}, 3) uint8, got {frame.shape} {frame.dtype}")
         assert self._proc.stdin is not None
-        self._proc.stdin.write(np.ascontiguousarray(frame).tobytes())
+        try:
+            self._proc.stdin.write(np.ascontiguousarray(frame).tobytes())
+        except (BrokenPipeError, OSError):
+            # ffmpeg exited (an unknown format, an unknown preset, a full disk):
+            # the pipe is closed, and its own message sits in the stderr file (#29).
+            raise self._dead() from None
         self.frames_written += 1
+
+    def _dead(self) -> MediaError:
+        """The MediaError for a dead encoder, with ffmpeg's own stderr in it."""
+        code = self._proc.poll()
+        if code is None:
+            try:
+                code = self._proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        err = ""
+        if not self._stderr.closed:
+            self._stderr.seek(0)
+            err = self._stderr.read().decode("utf-8", "replace")
+        return MediaError(f"ffmpeg encode failed ({code}): {err[-1500:]}")
 
     def close(self) -> Path:
         if self._proc.stdin and not self._proc.stdin.closed:
-            self._proc.stdin.close()
+            try:
+                self._proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
         code = self._proc.wait()
         self._stderr.seek(0)
         err = self._stderr.read().decode("utf-8", "replace")
@@ -351,7 +373,11 @@ class VideoWriter:
         else:
             try:
                 if self._proc.stdin:
-                    self._proc.stdin.close()
+                    try:
+                        self._proc.stdin.close()
+                    except (BrokenPipeError, OSError):
+                        # The encoder is already gone; do not mask the reason.
+                        pass
             finally:
                 self._proc.kill()
                 self._proc.wait()
