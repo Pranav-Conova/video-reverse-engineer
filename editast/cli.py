@@ -8,7 +8,7 @@ Commands
 ``render TEMPLATE``     replay an edit over your own clips (optionally retimed or fitted to new music).
 ``fit SONG TEMPLATES``  fit analysed edits to a song (tempo, drop) and write the best one's AST.
 ``bench``               synthetic benchmark: generate edits with a known AST, analyse, score.
-``compare A B``         structural similarity of two edits, or a full score with ``--truth``.
+``compare A B``         structural similarity of two edits, or a full score with ``--truth`` (optionally ``--json``).
 ``schema``              JSON schema of the Edit AST.
 ``fetch URL``           download a video with yt-dlp.
 ``batch INPUTS...``     analyse many videos and summarise what their edits have in common.
@@ -489,6 +489,10 @@ def cmd_export(args: argparse.Namespace, ui: _Ui) -> int:
 def cmd_compare(args: argparse.Namespace, ui: _Ui) -> int:
     evaluate = _require("editast.bench.evaluate", "comparing edits")
     a, b = _load_edit(args.a), _load_edit(args.b)
+    if args.json:
+        result = evaluate.compare(a, b) if args.truth else {"similarity": evaluate.similarity(a, b)}
+        ui.out.print(Text(json.dumps(result, default=_json_default, ensure_ascii=False)))
+        return 0
     if args.truth:
         ui.out.print(Text(evaluate.format_report(evaluate.compare(a, b))), soft_wrap=True)
     else:
@@ -646,6 +650,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("a", metavar="A")
     p.add_argument("b", metavar="B")
     p.add_argument("--truth", action="store_true", help="treat A as the ground truth and print the full report")
+    p.add_argument("--json", action="store_true", help="print the comparison result as JSON")
     p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("export", help="write an edit as an FCPXML or EDL timeline (Resolve, Premiere, Final Cut)")
