@@ -474,7 +474,8 @@ def cmd_export(args: argparse.Namespace, ui: _Ui) -> int:
     media_dir = Path(args.media_dir) if args.media_dir else out.parent
     try:
         text = exporter.export(edit, args.format, fps=args.fps, title=args.title,
-                               media_dir=media_dir, beat_markers=not args.no_beats)
+                               media_dir=media_dir, beat_markers=not args.no_beats,
+                               drop_frame=args.drop_frame)
     except exporter.ExportError as exc:
         raise CliError(str(exc)) from exc
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -654,6 +655,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="fcpxml: clips, dissolves and markers; edl: CMX 3600, cuts only (default fcpxml)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
     p.add_argument("--fps", type=float, metavar="F", help="timeline frame rate (default: the source's)")
+    p.add_argument("--drop-frame", action="store_true", help="EDL: use drop-frame timecode at 29.97 or 59.94 fps")
     p.add_argument("--title", help="timeline name (default: the source's name)")
     p.add_argument("--media-dir", metavar="DIR",
                    help="FCPXML: folder the placeholder clips point to (default: the output's folder)")

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+from math import isfinite
 from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
@@ -110,11 +111,22 @@ def _title(edit: Edit, title: Optional[str]) -> str:
 # --------------------------------------------------------------------------- EDL
 
 
-def _timecode(frame: int, base: int) -> str:
+def _timecode(frame: int, base: int, drop: int = 0) -> str:
+    if drop:
+        # Each ten-minute block starts with a full minute. The next nine
+        # skip the first two or four labels without losing any frames.
+        full = base * 60
+        short = full - drop
+        blocks, rest = divmod(frame, full + 9 * short)
+        short_minutes = 9 * blocks
+        if rest >= full:
+            short_minutes += 1 + (rest - full) // short
+        frame += drop * short_minutes
     seconds, ff = divmod(frame, base)
     minutes, ss = divmod(seconds, 60)
     hh, mm = divmod(minutes, 60)
-    return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
+    sep = ";" if drop else ":"
+    return f"{hh:02d}:{mm:02d}:{ss:02d}{sep}{ff:02d}"
 
 
 def _reel(group: str) -> str:
@@ -124,26 +136,42 @@ def _reel(group: str) -> str:
 
 
 def to_edl(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
-           record_start: str = "01:00:00:00") -> str:
-    """Return the edit as a CMX 3600 EDL (cuts only, non-drop-frame timecode).
+           record_start: str = "01:00:00:00", drop_frame: bool = False) -> str:
+    """Return the edit as a CMX 3600 EDL (cuts only).
 
     The source timecode of each event is the shot's position in the analysed
-    video, starting at 00:00:00:00.
+    video, starting at 00:00:00:00. Set drop_frame at 29.97 or 59.94 fps
+    to use drop-frame timecodes on both source and record timelines.
     """
-    rate = _timeline_fps(edit, fps)
+    rate = fps if drop_frame and fps is not None else _timeline_fps(edit, fps)
+    if drop_frame and not isfinite(rate):
+        raise ExportError("frame rate must be finite")
     fd = frame_duration(rate)
-    base = round(1 / fd)  # NTSC rates count frames at the rounded rate (NDF)
+    base = round(1 / fd)
+    drop = 0
+    if drop_frame:
+        if fd not in (Fraction(1001, 30000), Fraction(1001, 60000)):
+            raise ExportError("drop-frame timecode requires 29.97 or 59.94 fps")
+        drop = 2 if base == 30 else 4
+        record_start = record_start.replace(";", ":")
     clips = _clips(edit, fd)
     hh, mm, ss, ff = (int(p) for p in record_start.split(":"))
-    rec0 = ((hh * 60 + mm) * 60 + ss) * base + ff
-    lines = [f"TITLE: {_title(edit, title)[:70]}", "FCM: NON-DROP FRAME", ""]
+    minutes = hh * 60 + mm
+    rec0 = (minutes * 60 + ss) * base + ff
+    if drop:
+        if minutes % 10 and ss == 0 and ff < drop:
+            raise ExportError(f"record start uses a skipped frame number: {record_start}")
+        # Convert the starting label to a frame offset before adding clip times.
+        rec0 -= drop * (minutes - minutes // 10)
+    mode = "DROP FRAME" if drop else "NON-DROP FRAME"
+    lines = [f"TITLE: {_title(edit, title)[:70]}", f"FCM: {mode}", ""]
     for n, clip in enumerate(clips, 1):
         src_in, src_out = clip.start, clip.end
         rec_in, rec_out = rec0 + clip.start, rec0 + clip.end
         lines.append(
             f"{n:03d}  {_reel(clip.group):<8} V     C        "
-            f"{_timecode(src_in, base)} {_timecode(src_out, base)} "
-            f"{_timecode(rec_in, base)} {_timecode(rec_out, base)}"
+            f"{_timecode(src_in, base, drop)} {_timecode(src_out, base, drop)} "
+            f"{_timecode(rec_in, base, drop)} {_timecode(rec_out, base, drop)}"
         )
         lines.append(f"* FROM CLIP NAME: {clip.group}{PLACEHOLDER_EXT}")
         lines.append(f"* COMMENT: {clip.shot.id or f's{n}'}")
@@ -291,5 +319,7 @@ def export(edit: Edit, fmt: ExportFormat, **kwargs) -> str:
         kwargs.pop("beat_markers", None)
         return to_edl(edit, **kwargs)
     if fmt == "fcpxml":
+        if kwargs.pop("drop_frame", False):
+            raise ExportError("drop-frame timecode is only available for EDL")
         return to_fcpxml(edit, **kwargs)
     raise ExportError(f"unknown export format {fmt!r}; choose one of {', '.join(FORMATS)}")

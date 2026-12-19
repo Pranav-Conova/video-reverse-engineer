@@ -181,6 +181,7 @@ editast render out/fit/my_song.<best>.edit.json --clips my_footage/ --music my_s
 ```bash
 editast export out/viral/viral.edit.json                 # FCPXML: clips, dissolves, markers on beats and the drop
 editast export out/viral/viral.edit.json -f edl          # CMX 3600 EDL: cuts only, opens almost anywhere
+editast export out/viral/viral.edit.json -f edl --drop-frame  # drop-frame timecode at 29.97 or 59.94 fps
 ```
 
 Every shot becomes a clip on the timeline. Its source is an offline placeholder named after the shot's source group (`A.mov`, `B.mov` ...): shots that look like the same footage share a placeholder. Relink the placeholders to your own clips and the edit becomes a template you can finish by hand. Relink them all to the original video and the timeline replays the original edit, because each clip starts at the shot's time in that video. Your own clips must be at least as long as the original video for that to line up; otherwise slip each clip after relinking.
