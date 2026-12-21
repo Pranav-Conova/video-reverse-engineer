@@ -25,6 +25,7 @@ import argparse
 import importlib
 import json
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -296,6 +297,23 @@ def cmd_show(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def _same_file(a: Path, b: Path) -> bool:
+    """True when ``a`` and ``b`` name one file (also through links, or case on Windows)."""
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return os.path.normcase(a.resolve()) == os.path.normcase(b.resolve())
+
+
+def _check_output(out: Path, inputs: Sequence[tuple[str, Path]]) -> None:
+    """Refuse an output path that would overwrite one of the command's inputs (#27)."""
+    for role, path in inputs:
+        if _same_file(out, path):
+            raise CliError(f"-o {out} is the {role} {path}; choose another output path")
+
+
 def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
     compiler = _require("editast.render.compiler", "rendering")
     edit = _load_edit(args.template)
@@ -310,6 +328,9 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
     music_start = args.music_start
     if music_start is not None and music is None:
         raise CliError("--music-start needs --music")
+    out = Path(args.output) if args.output else Path("out") / f"{_stem(Path(args.template))}.render.mp4"
+    _check_output(out, [("template", Path(args.template)), *(("clip", c) for c in clips),
+                        *([("music", music)] if music is not None else [])])
     if args.fit:
         if music_start is not None:
             ui.warn(f"--fit sets its own music start, so --music-start {music_start:g} is ignored")
@@ -323,7 +344,6 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
         edit = compiler.retime_edit(edit, float(song.bpm), float(offset))
     if music_start is None:
         music_start = 0.0
-    out = Path(args.output) if args.output else Path("out") / f"{_stem(Path(args.template))}.render.mp4"
     path = compiler.render_edit(edit, clips, out, music=music, size=args.size, fps=args.fps,
                                 progress=ui.progress("render"), music_start=music_start)
     ui.out.print(Text(f"wrote {path}"))

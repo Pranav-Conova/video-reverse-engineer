@@ -239,6 +239,42 @@ def test_cli_render_warns_when_fit_overrides_music_start(tmp_path, capsys, monke
     assert seen["music_start"] == 12.3
 
 
+@pytest.mark.parametrize("target", ["clip", "music", "template"])
+def test_cli_render_refuses_to_overwrite_an_input(tmp_path, capsys, monkeypatch, target):
+    """#27: -o naming an input replaced it with the render, and the original was lost."""
+    template().save(tmp_path / "t.edit.json")
+    (tmp_path / "clip.mp4").write_bytes(b"original footage")
+    (tmp_path / "song.wav").write_bytes(b"original song")
+    inputs = {"clip": tmp_path / "clip.mp4", "music": tmp_path / "song.wav", "template": tmp_path / "t.edit.json"}
+    before = inputs[target].read_bytes()
+
+    def fake_render(*args, **kwargs):
+        pytest.fail("render must not start when -o is an input")
+
+    monkeypatch.setattr("editast.render.compiler.render_edit", fake_render)
+    monkeypatch.chdir(tmp_path)
+    # Spelled differently from the input argument, so only the resolved paths match.
+    out = str(Path("sub") / ".." / inputs[target].name)
+    (tmp_path / "sub").mkdir()
+    assert main(["render", str(inputs["template"]), "--clips", str(inputs["clip"]),
+                 "--music", str(inputs["music"]), "-o", out]) == 1
+    err = capsys.readouterr().err
+    assert f"is the {target}" in err
+    assert inputs[target].read_bytes() == before
+
+
+def test_cli_render_refuses_to_overwrite_a_clip_found_in_a_folder(tmp_path, capsys, monkeypatch):
+    template().save(tmp_path / "t.edit.json")
+    (tmp_path / "clips").mkdir()
+    (tmp_path / "clips" / "a.mp4").write_bytes(b"original footage")
+    monkeypatch.setattr("editast.render.compiler.render_edit",
+                        lambda *a, **k: pytest.fail("render must not start when -o is an input"))
+    assert main(["render", str(tmp_path / "t.edit.json"), "--clips", str(tmp_path / "clips"),
+                 "-o", str(tmp_path / "clips" / "a.mp4")]) == 1
+    assert "is the clip" in capsys.readouterr().err
+    assert (tmp_path / "clips" / "a.mp4").read_bytes() == b"original footage"
+
+
 def test_cli_fit_distinguishes_templates_that_share_a_file_name(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("COLUMNS", "200")
     song = write_wav(tmp_path / "track.wav", synth.click_track(120.0, 30.0, SR, offset=0.2, drop_at=12.2), SR)
