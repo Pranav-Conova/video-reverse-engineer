@@ -417,13 +417,18 @@ def test_cli_batch_and_compare(clip, stubs, tmp_path, capsys, monkeypatch):
     assert (out / "velocity.edit.json").is_file() and (out / "velocity_2.edit.json").is_file()
     assert "hook_text" in capsys.readouterr().out
 
+    report = {"overall": 0.875}
     _fake_module(monkeypatch, "editast.bench.evaluate", similarity=lambda a, b: 0.5,
-                 compare=lambda a, b: {}, format_report=lambda r: "REPORT")
+                 compare=lambda a, b: report, format_report=lambda r: "REPORT")
     a = str(out / "velocity.edit.json")
     assert main(["compare", a, a]) == 0
     assert "similarity: 0.500" in capsys.readouterr().out
     assert main(["compare", a, a, "--truth"]) == 0
     assert "REPORT" in capsys.readouterr().out
+    assert main(["compare", a, a, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"similarity": 0.5}
+    assert main(["compare", a, a, "--truth", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == report
 
 
 def test_cli_version_and_usage_errors(capsys):
