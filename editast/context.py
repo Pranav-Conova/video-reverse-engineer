@@ -71,6 +71,8 @@ class AnalysisContext:
     sr: int
     features: FrameFeatures
     config: AnalysisConfig
+    source_duration: float = 0.0  # probed length of the whole source in seconds, 0 when unknown
+    truncated: bool = False  # True when only the first config.max_duration seconds were decoded
 
     @property
     def n_frames(self) -> int:
@@ -185,7 +187,10 @@ def load_context(
         source=path, duration=n / fps, fps=p.fps, width=p.width, height=p.height, n_frames=n,
         analysis_fps=fps, has_audio=audio.size > 0, aspect=aspect_string(p.width, p.height),
     )
+    # The probe knows the length; otherwise a full-length decode means the cap was hit.
+    truncated = limit is not None and (p.duration > 0 or n >= limit * fps - 1)
     return AnalysisContext(
         path=path, info=info, fps=fps, frames=frames, gray=gray, audio=audio,
         sr=config.audio_sr, features=features, config=config,
+        source_duration=p.duration, truncated=truncated,
     )

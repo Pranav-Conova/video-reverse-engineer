@@ -139,6 +139,42 @@ def test_analyze_runs_every_stage_in_order(clip, stubs):
     assert Edit.from_json(edit.to_json()).to_json() == edit.to_json()
 
 
+# --------------------------------------------------------------------------- duration cap (#31)
+
+
+def test_analysis_warns_when_only_part_of_the_video_is_analysed(clip, stubs):
+    result = analyze(clip, AnalysisConfig(max_duration=1.0))
+    assert result.ctx.truncated and result.ctx.duration == pytest.approx(1.0, abs=0.05)
+    notes = [w for w in result.warnings if w.startswith("decode:")]
+    assert len(notes) == 1 and "analysed only the first 1 s of 2" in notes[0] and "--max-duration" in notes[0]
+    assert notes[0] in result.edit.provenance["warnings"]
+
+
+def test_analysis_of_a_whole_video_does_not_warn_about_the_cap(clip, stubs):
+    result = analyze(clip)
+    assert not result.ctx.truncated
+    assert not [w for w in result.warnings if w.startswith("decode:")]
+
+
+def test_analysis_warns_about_the_cap_when_the_source_length_is_unknown(clip, stubs, monkeypatch):
+    import dataclasses
+
+    from editast import context
+
+    real_probe = context.probe
+    monkeypatch.setattr(context, "probe", lambda path: dataclasses.replace(real_probe(path), duration=0.0))
+    capped = analyze(clip, AnalysisConfig(max_duration=1.0))
+    assert capped.ctx.truncated
+    assert any(w.startswith("decode:") and "the full length is unknown" in w for w in capped.warnings)
+    assert not analyze(clip, AnalysisConfig(max_duration=60.0)).ctx.truncated
+
+
+def test_cli_analyze_prints_the_duration_cap_warning(clip, stubs, tmp_path, capsys):
+    assert main(["analyze", str(clip), "-o", str(tmp_path / "out"), "--max-duration", "1"]) == 0
+    err = capsys.readouterr().err
+    assert "analysed only the first 1 s of 2" in err
+
+
 def test_failing_stage_becomes_a_warning(clip, stubs):
     calls, install = stubs
 

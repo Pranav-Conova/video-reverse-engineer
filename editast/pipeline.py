@@ -109,6 +109,10 @@ def analyze(
         path = resolve_source(source, say)
     with run.timed("decode"):
         ctx = load_context(path, config, say)
+    if ctx.truncated:  # #31: say so, or the shorter duration passes for the whole video
+        of = f" of {ctx.source_duration:.4g} s" if ctx.source_duration > 0 else " (the full length is unknown)"
+        run.warn(f"decode: analysed only the first {ctx.duration:.4g} s{of}; "
+                 "use --max-duration to change this")
 
     seg = run.stage("shots", ctx)
     if seg is not None:
