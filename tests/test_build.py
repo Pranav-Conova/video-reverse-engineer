@@ -34,7 +34,7 @@ from editast.ast.nodes import (
 )
 from editast.build import build_edit, repair_segmentation
 from editast.context import AnalysisConfig, context_from_arrays, load_context
-from editast.media import VideoWriter
+from editast.media import MediaError, VideoWriter
 from editast.testing import synth
 
 FPS = 30.0
@@ -369,3 +369,15 @@ def test_build_is_fast_on_a_minute_long_edit():
                       audio=music)
     assert time.perf_counter() - t0 < 5.0
     assert len(edit.shots()) == n_shots
+
+
+def test_video_writer_reports_the_ffmpeg_error_when_the_encoder_dies(tmp_path):
+    """#29: a dead encoder raised BrokenPipeError and dropped ffmpeg's message."""
+
+    with pytest.raises(MediaError) as caught:
+        with VideoWriter(tmp_path / "out.mp4", 64, 64, 30, preset="nosuchpreset") as vw:
+            for _ in range(50):
+                vw.write(np.zeros((64, 64, 3), np.uint8))
+    message = str(caught.value)
+    assert "ffmpeg encode failed" in message
+    assert "preset" in message.lower(), message

@@ -1,13 +1,14 @@
 """Tests for fitting edit templates to a new song (editast.fit, build.rebeat, music_start)."""
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from editast.ast import Curve, Drop, Edit, MediaInfo, Music, Section, Shot, Timeline, Transition, assign_ids, shot_id
 from editast.build import rebeat
-from editast.cli import main
+from editast.cli import _template_names, main
 from editast.fit import BeatClock, Song, analyze_song, best_fit, fit_edit, song_window
 from editast.media import VideoWriter, read_audio, write_wav
 from editast.testing import synth
@@ -135,6 +136,22 @@ def test_best_fit_ranks_by_stretch_and_skips_templates_without_tempo():
         fit_edit(no_tempo, song, "none")
 
 
+def test_template_names_keep_unique_stems_and_distinguish_shared_ones():
+    paths = [Path("templates/close.edit.json"), Path("x/viral.edit.json"), Path("y/viral.edit.json")]
+    assert _template_names(paths) == ["close", "x/viral", "y/viral"]
+    # The suffix grows until every shared stem is told apart.
+    paths = [Path("x/viral.edit.json"), Path("a/x/viral.edit.json"), Path("b/x/viral.edit.json")]
+    assert _template_names(paths) == ["x/viral", "a/x/viral", "b/x/viral"]
+    # The same file given twice still gets two different names.
+    names = _template_names([Path("x/viral.edit.json"), Path("x/viral.edit.json")])
+    assert len(set(names)) == 2
+
+
+def test_a_fit_carries_its_own_templates_bpm_even_when_names_collide():
+    fits = best_fit([("viral", template(bpm=100.0)), ("viral", template(bpm=140.0))], drifting_song(bpm=120.0))
+    assert [f.template_bpm for f in fits] == [140.0, 100.0]  # ranked, best first, never mixed up
+
+
 def test_song_window_shifts_and_crops_the_music():
     music = drifting_song().music
     music.sections = []
@@ -186,3 +203,86 @@ def test_cli_fit_writes_the_best_template_for_a_song(tmp_path, capsys):
     assert fitted.provenance["fit"]["drop"] == pytest.approx(analysed.music.drops[0].time, abs=0.35)
     on = [s.on_beat for s in fitted.shots()[1:]]
     assert sum(on) >= 0.8 * len(on)
+
+
+# --------------------------------------------------------------------------- CLI render validation
+
+
+def test_cli_render_rejects_music_start_without_music(tmp_path, capsys):
+    template().save(tmp_path / "t.edit.json")
+    (tmp_path / "clip.mp4").write_bytes(b"not read")
+    assert main(["render", str(tmp_path / "t.edit.json"), "--clips", str(tmp_path / "clip.mp4"),
+                 "--music-start", "99", "-o", str(tmp_path / "r.mp4")]) == 1
+    assert "--music-start needs --music" in capsys.readouterr().err
+    assert not (tmp_path / "r.mp4").exists()
+
+
+def test_cli_render_warns_when_fit_overrides_music_start(tmp_path, capsys, monkeypatch):
+    template().save(tmp_path / "t.edit.json")
+    (tmp_path / "clip.mp4").write_bytes(b"not read")
+    (tmp_path / "song.wav").write_bytes(b"not read")
+    fitted = type("Fitted", (), {"edit": template(), "song_start": 12.3})()
+    monkeypatch.setattr("editast.cli._song", lambda *args, **kwargs: object())
+    monkeypatch.setattr("editast.cli._fit_one", lambda *args, **kwargs: fitted)
+    seen = {}
+
+    def fake_render(edit, clips, out, **kwargs):
+        seen.update(kwargs)
+        return out
+
+    monkeypatch.setattr("editast.render.compiler.render_edit", fake_render)
+    assert main(["render", str(tmp_path / "t.edit.json"), "--clips", str(tmp_path / "clip.mp4"),
+                 "--fit", "--music", str(tmp_path / "song.wav"), "--music-start", "5",
+                 "-o", str(tmp_path / "r.mp4")]) == 0
+    err = capsys.readouterr().err
+    assert "warning:" in err and "--fit" in err and "--music-start 5 is ignored" in err
+    assert seen["music_start"] == 12.3
+
+
+@pytest.mark.parametrize("target", ["clip", "music", "template"])
+def test_cli_render_refuses_to_overwrite_an_input(tmp_path, capsys, monkeypatch, target):
+    """#27: -o naming an input replaced it with the render, and the original was lost."""
+    template().save(tmp_path / "t.edit.json")
+    (tmp_path / "clip.mp4").write_bytes(b"original footage")
+    (tmp_path / "song.wav").write_bytes(b"original song")
+    inputs = {"clip": tmp_path / "clip.mp4", "music": tmp_path / "song.wav", "template": tmp_path / "t.edit.json"}
+    before = inputs[target].read_bytes()
+
+    def fake_render(*args, **kwargs):
+        pytest.fail("render must not start when -o is an input")
+
+    monkeypatch.setattr("editast.render.compiler.render_edit", fake_render)
+    monkeypatch.chdir(tmp_path)
+    # Spelled differently from the input argument, so only the resolved paths match.
+    out = str(Path("sub") / ".." / inputs[target].name)
+    (tmp_path / "sub").mkdir()
+    assert main(["render", str(inputs["template"]), "--clips", str(inputs["clip"]),
+                 "--music", str(inputs["music"]), "-o", out]) == 1
+    err = capsys.readouterr().err
+    assert f"is the {target}" in err
+    assert inputs[target].read_bytes() == before
+
+
+def test_cli_render_refuses_to_overwrite_a_clip_found_in_a_folder(tmp_path, capsys, monkeypatch):
+    template().save(tmp_path / "t.edit.json")
+    (tmp_path / "clips").mkdir()
+    (tmp_path / "clips" / "a.mp4").write_bytes(b"original footage")
+    monkeypatch.setattr("editast.render.compiler.render_edit",
+                        lambda *a, **k: pytest.fail("render must not start when -o is an input"))
+    assert main(["render", str(tmp_path / "t.edit.json"), "--clips", str(tmp_path / "clips"),
+                 "-o", str(tmp_path / "clips" / "a.mp4")]) == 1
+    assert "is the clip" in capsys.readouterr().err
+    assert (tmp_path / "clips" / "a.mp4").read_bytes() == b"original footage"
+
+
+def test_cli_fit_distinguishes_templates_that_share_a_file_name(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
+    song = write_wav(tmp_path / "track.wav", synth.click_track(120.0, 30.0, SR, offset=0.2, drop_at=12.2), SR)
+    template(bpm=100.0).save(tmp_path / "x" / "viral.edit.json")
+    template(bpm=140.0).save(tmp_path / "y" / "viral.edit.json")
+    assert main(["fit", str(song), str(tmp_path / "x"), str(tmp_path / "y"), "-o", str(tmp_path / "out")]) == 0
+    out = capsys.readouterr().out
+    assert "x/viral" in out and "y/viral" in out
+    assert out.count("100 -> 120") == 1 and out.count("140 -> 120") == 1
+    fitted = Edit.load(tmp_path / "out" / "track.viral.edit.json")
+    assert fitted.provenance["fit"]["template"] == "y/viral"

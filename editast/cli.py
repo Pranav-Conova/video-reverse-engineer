@@ -8,7 +8,7 @@ Commands
 ``render TEMPLATE``     replay an edit over your own clips (optionally retimed or fitted to new music).
 ``fit SONG TEMPLATES``  fit analysed edits to a song (tempo, drop) and write the best one's AST.
 ``bench``               synthetic benchmark: generate edits with a known AST, analyse, score.
-``compare A B``         structural similarity of two edits, or a full score with ``--truth``.
+``compare A B``         structural similarity of two edits, or a full score with ``--truth`` (optionally ``--json``).
 ``schema``              JSON schema of the Edit AST.
 ``fetch URL``           download a video with yt-dlp.
 ``batch INPUTS...``     analyse many videos and summarise what their edits have in common.
@@ -26,6 +26,7 @@ import importlib
 import json
 import logging
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -81,6 +82,46 @@ def _stem(path: Path) -> str:
         if name.lower().endswith(suffix):
             return name[: -len(suffix)] or name
     return path.stem
+
+
+def _template_names(paths: Sequence[Path]) -> list[str]:
+    """Display name for each template path.
+
+    The file stem, unless two paths share it (``x/viral.edit.json`` and
+    ``y/viral.edit.json``): those get the shortest distinguishing path suffix
+    (``x/viral``, ``y/viral``) so rows in a ranking can be told apart.
+    """
+    stems = [_stem(path) for path in paths]
+    names = list(stems)
+    groups: dict[str, list[int]] = {}
+    for i, stem in enumerate(stems):
+        groups.setdefault(stem, []).append(i)
+
+    def suffix(path: Path, depth: int) -> str:
+        parts = [*path.parent.parts, _stem(path)]
+        tail = parts[-depth:]
+        return "/" + "/".join(tail[1:]) if tail[0] == "/" else "/".join(tail)
+
+    for indexes in groups.values():
+        if len(indexes) == 1:
+            continue
+        chosen: Optional[list[str]] = None
+        max_depth = max(len(paths[i].parent.parts) + 1 for i in indexes)
+        for depth in range(2, max_depth + 1):
+            cand = [suffix(paths[i], depth) for i in indexes]
+            if len(set(cand)) == len(cand):
+                chosen = cand
+                break
+        if chosen is None:  # same folder and stem (differing extension, or repeated)
+            chosen = [str(paths[i]) for i in indexes]
+        for i, name in zip(indexes, chosen):
+            names[i] = name
+    seen: dict[str, int] = {}
+    for i, name in enumerate(names):
+        seen[name] = seen.get(name, 0) + 1
+        if seen[name] > 1:
+            names[i] = f"{name} ({seen[name]})"
+    return names
 
 
 def _load_edit(path_like: str) -> Edit:
@@ -277,6 +318,23 @@ def cmd_show(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def _same_file(a: Path, b: Path) -> bool:
+    """True when ``a`` and ``b`` name one file (also through links, or case on Windows)."""
+    try:
+        if a.exists() and b.exists():
+            return os.path.samefile(a, b)
+    except OSError:
+        pass
+    return os.path.normcase(a.resolve()) == os.path.normcase(b.resolve())
+
+
+def _check_output(out: Path, inputs: Sequence[tuple[str, Path]]) -> None:
+    """Refuse an output path that would overwrite one of the command's inputs (#27)."""
+    for role, path in inputs:
+        if _same_file(out, path):
+            raise CliError(f"-o {out} is the {role} {path}; choose another output path")
+
+
 def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
     compiler = _require("editast.render.compiler", "rendering")
     edit = _load_edit(args.template)
@@ -289,7 +347,14 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
     if (args.retime or args.fit) and music is None:
         raise CliError(f"{'--fit' if args.fit else '--retime'} needs --music")
     music_start = args.music_start
+    if music_start is not None and music is None:
+        raise CliError("--music-start needs --music")
+    out = Path(args.output) if args.output else Path("out") / f"{_stem(Path(args.template))}.render.mp4"
+    _check_output(out, [("template", Path(args.template)), *(("clip", c) for c in clips),
+                        *([("music", music)] if music is not None else [])])
     if args.fit:
+        if music_start is not None:
+            ui.warn(f"--fit sets its own music start, so --music-start {music_start:g} is ignored")
         fitted = _fit_one(edit, _song(music), _stem(Path(args.template)), ui)
         edit, music_start = fitted.edit, fitted.song_start
     elif args.retime:
@@ -298,7 +363,8 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
         old = edit.music.bpm if edit.music is not None else None
         ui.info(f"retiming {f'{old:.1f}' if old else 'the edit'} -> {song.bpm:.1f} BPM (first beat {offset:.2f} s)")
         edit = compiler.retime_edit(edit, float(song.bpm), float(offset))
-    out = Path(args.output) if args.output else Path("out") / f"{_stem(Path(args.template))}.render.mp4"
+    if music_start is None:
+        music_start = 0.0
     path = compiler.render_edit(edit, clips, out, music=music, size=args.size, fps=args.fps,
                                 progress=ui.progress("render"), music_start=music_start)
     ui.out.print(Text(f"wrote {path}"))
@@ -340,25 +406,25 @@ def cmd_fit(args: argparse.Namespace, ui: _Ui) -> int:
     music = Path(args.song)
     if not music.is_file():
         raise CliError(f"no such music file: {music}")
-    templates = [(_stem(path), _load_edit(str(path))) for path in _collect_edits(args.templates)]
+    paths = _collect_edits(args.templates)
+    templates = [(name, _load_edit(str(path))) for name, path in zip(_template_names(paths), paths)]
     if not templates:
         raise CliError("no edit files (.edit.json or .edit) in the templates given")
     song = _song(music)
     fits = fit.best_fit(templates, song)
     if not fits:
         raise CliError("none of the templates has a tempo to fit")
-    bpm = {name: e.music.bpm for name, e in templates if e.music is not None}
     table = Table(box=box.SIMPLE, title=f"Templates fitted to {music.name}")
     for col in ("template", "cost", "BPM", "song from", "drop", "trimmed", "past song end"):
         table.add_column(col, justify="left" if col == "template" else "right", no_wrap=True)
     for f in fits[: args.top]:
-        table.add_row(escape(f.template), f"{f.cost:.2f}", f"{bpm[f.template]:.0f} -> {f.tempo:.0f}",
+        table.add_row(escape(f.template), f"{f.cost:.2f}", f"{f.template_bpm:.0f} -> {f.tempo:.0f}",
                       f"{f.song_start:.2f} s", f"{f.drop:.2f} s" if f.drop is not None else "-",
                       f"{f.trimmed:.2f} s", f"{f.overrun:.2f} s")
     ui.out.print(table)
     best = fits[0]
     _report_fit(best, song, ui)
-    stem = f"{_stem(music)}.{best.template}"
+    stem = f"{_stem(music)}.{_stem(Path(best.template)) if best.template else 'template'}"
     out_dir = Path(args.output) if args.output else Path("out") / "fit"
     written = [best.edit.save(out_dir / f"{stem}.edit.json")]
     try:
@@ -449,7 +515,8 @@ def cmd_export(args: argparse.Namespace, ui: _Ui) -> int:
     media_dir = Path(args.media_dir) if args.media_dir else out.parent
     try:
         text = exporter.export(edit, args.format, fps=args.fps, title=args.title,
-                               media_dir=media_dir, beat_markers=not args.no_beats)
+                               media_dir=media_dir, beat_markers=not args.no_beats,
+                               drop_frame=args.drop_frame)
     except exporter.ExportError as exc:
         raise CliError(str(exc)) from exc
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -464,6 +531,10 @@ def cmd_export(args: argparse.Namespace, ui: _Ui) -> int:
 def cmd_compare(args: argparse.Namespace, ui: _Ui) -> int:
     evaluate = _require("editast.bench.evaluate", "comparing edits")
     a, b = _load_edit(args.a), _load_edit(args.b)
+    if args.json:
+        result = evaluate.compare(a, b) if args.truth else {"similarity": evaluate.similarity(a, b)}
+        ui.out.print(Text(json.dumps(result, default=_json_default, ensure_ascii=False)))
+        return 0
     if args.truth:
         ui.out.print(Text(evaluate.format_report(evaluate.compare(a, b))), soft_wrap=True)
     else:
@@ -595,7 +666,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--retime", action="store_true", help="move the edit onto the tempo grid of --music")
     p.add_argument("--fit", action="store_true",
                    help="fit the edit to --music: its tempo grid, with the edit's drop on a drop of the song")
-    p.add_argument("--music-start", type=float, default=0.0, metavar="S",
+    p.add_argument("--music-start", type=float, default=None, metavar="S",
                    help="start --music S seconds in (as printed by `editast fit`)")
     p.add_argument("-o", "--output", metavar="OUT.mp4", help="output video (default ./out/<template>.render.mp4)")
     p.add_argument("--size", type=_parse_size, metavar="WxH", help="output size, e.g. 1080x1920")
@@ -621,6 +692,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("a", metavar="A")
     p.add_argument("b", metavar="B")
     p.add_argument("--truth", action="store_true", help="treat A as the ground truth and print the full report")
+    p.add_argument("--json", action="store_true", help="print the comparison result as JSON")
     p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("export", help="write an edit as an FCPXML or EDL timeline (Resolve, Premiere, Final Cut)")
@@ -629,6 +701,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="fcpxml: clips, dissolves and markers; edl: CMX 3600, cuts only (default fcpxml)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
     p.add_argument("--fps", type=_positive_float, metavar="F", help="timeline frame rate (default: the source's)")
+    p.add_argument("--drop-frame", action="store_true", help="EDL: use drop-frame timecode at 29.97 or 59.94 fps")
     p.add_argument("--title", help="timeline name (default: the source's name)")
     p.add_argument("--media-dir", metavar="DIR",
                    help="FCPXML: folder the placeholder clips point to (default: the output's folder)")
