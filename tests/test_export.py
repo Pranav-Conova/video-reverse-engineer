@@ -71,6 +71,51 @@ def test_edl_ntsc_uses_rounded_timebase():
     assert events[0][5] == "00:00:10:00"  # 300 frames at 1001/30000 s
 
 
+@pytest.mark.parametrize("fps, first", [(29.97, "02"), (60000 / 1001, "04")])
+def test_edl_drop_frame(fps, first):
+    # At 29.97 these cuts are frames 1800 and 17982 (twice that at 59.94).
+    edit = _edit(fps=fps, bounds=(0.0, 60.06, 600.0, 601.0))
+    lines = to_edl(edit, drop_frame=True).splitlines()
+    assert lines[1] == "FCM: DROP FRAME"
+    events = [line.split() for line in lines if line[:3].isdigit()]
+    assert events[0][4:8] == ["00:00:00;00", f"00:01:00;{first}", "01:00:00;00", f"01:01:00;{first}"]
+    assert events[1][4:8] == [f"00:01:00;{first}", "00:10:00;00", f"01:01:00;{first}", "01:10:00;00"]
+
+
+@pytest.mark.parametrize("fps, last, first", [(29.97, "29", "02"), (59.94, "59", "04")])
+def test_edl_drop_frame_last_frame_of_minute(fps, last, first):
+    edit = _edit(fps=fps, kinds=(), bounds=(60.06 - 1 / fps, 60.06))
+    event = to_edl(edit, drop_frame=True).splitlines()[3].split()
+    assert event[4:6] == [f"00:00:59;{last}", f"00:01:00;{first}"]
+
+
+def test_edl_drop_frame_record_start():
+    edit = _edit(fps=29.97)
+    text = to_edl(edit, record_start="00:01:59;29", drop_frame=True)
+    assert text.splitlines()[3].split()[6:] == ["00:01:59;29", "00:02:01;01"]
+    with pytest.raises(ExportError):
+        to_edl(edit, record_start="00:01:00;01", drop_frame=True)
+
+
+@pytest.mark.parametrize("fps", [0, 23.976, 25, 30, 60, float("inf")])
+def test_edl_drop_frame_rejects_other_rates(fps):
+    with pytest.raises(ExportError):
+        to_edl(_edit(fps=29.97), fps=fps, drop_frame=True)
+
+
+def test_cli_drop_frame(tmp_path):
+    src = tmp_path / "clip.edit.json"
+    _edit().save(src)
+    assert main(["export", str(src), "--drop-frame"]) == 1  # FCPXML
+    assert not (tmp_path / "clip.fcpxml").exists()
+    args = ["export", str(src), "-f", "edl", "--drop-frame"]
+    assert main(args) == 1  # source is 30 fps
+    out = tmp_path / "clip.edl"
+    assert not out.exists()
+    assert main(args + ["--fps", "59.94"]) == 0
+    assert "FCM: DROP FRAME" in out.read_text(encoding="utf-8")
+
+
 def test_fcpxml_structure_and_timing():
     root = ET.fromstring(to_fcpxml(_edit(), media_dir=Path("media")))
     assert root.tag == "fcpxml" and root.get("version") == "1.10"
