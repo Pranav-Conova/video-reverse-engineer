@@ -507,16 +507,30 @@ def cmd_bench(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def _parse_clip_options(values: Optional[list[str]]) -> dict[str, Path]:
+    clips: dict[str, Path] = {}
+    for value in values or []:
+        if "=" not in value:
+            raise CliError(f"--clip expects GROUP=PATH, got {value!r}")
+        group, path = value.split("=", 1)
+        group = group.strip()
+        if not group or not path:
+            raise CliError(f"--clip expects GROUP=PATH, got {value!r}")
+        clips[group] = Path(path)
+    return clips
+
+
 def cmd_export(args: argparse.Namespace, ui: _Ui) -> int:
     exporter = _require("editast.export", "timeline export")
     edit = _load_edit(args.file)
     src = Path(args.file)
     out = Path(args.output) if args.output else src.with_name(f"{_stem(src)}.{args.format}")
     media_dir = Path(args.media_dir) if args.media_dir else out.parent
+    clips = _parse_clip_options(args.clip)
     try:
         text = exporter.export(edit, args.format, fps=args.fps, title=args.title,
                                media_dir=media_dir, beat_markers=not args.no_beats,
-                               drop_frame=args.drop_frame)
+                               drop_frame=args.drop_frame, clips=clips or None)
     except exporter.ExportError as exc:
         raise CliError(str(exc)) from exc
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -706,6 +720,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--media-dir", metavar="DIR",
                    help="FCPXML: folder the placeholder clips point to (default: the output's folder)")
     p.add_argument("--no-beats", action="store_true", help="FCPXML: no markers on beats")
+    p.add_argument("--clip", action="append", metavar="GROUP=PATH",
+                   help="use PATH instead of the placeholder for source group GROUP (repeatable)")
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("schema", help="print the Edit JSON schema")

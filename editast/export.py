@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import isfinite
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Literal, Mapping, Optional
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 
@@ -96,6 +96,18 @@ def _clips(edit: Edit, fd: Fraction) -> list[_Clip]:
     return clips
 
 
+def _check_clip_groups(edit: Edit, clips: Optional[Mapping[str, Path]]) -> None:
+    """Reject mapped source groups that the edit does not use."""
+    if not clips:
+        return
+    known = {_group(shot) for shot in edit.shots()}
+    unknown = sorted(set(clips) - known)
+    if unknown:
+        listed = ", ".join(sorted(known)) or "none"
+        names = ", ".join(unknown)
+        raise ExportError(f"unknown source group {names}; this edit has {listed}")
+
+
 def _timeline_fps(edit: Edit, fps: Optional[float]) -> float:
     return fps or edit.media.fps or edit.media.analysis_fps or 30.0
 
@@ -136,7 +148,8 @@ def _reel(group: str) -> str:
 
 
 def to_edl(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
-           record_start: str = "01:00:00:00", drop_frame: bool = False) -> str:
+           record_start: str = "01:00:00:00", drop_frame: bool = False,
+           clips: Optional[Mapping[str, Path]] = None) -> str:
     """Return the edit as a CMX 3600 EDL (cuts only).
 
     The source timecode of each event is the shot's position in the analysed
@@ -154,7 +167,8 @@ def to_edl(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
             raise ExportError("drop-frame timecode requires 29.97 or 59.94 fps")
         drop = 2 if base == 30 else 4
         record_start = record_start.replace(";", ":")
-    clips = _clips(edit, fd)
+    _check_clip_groups(edit, clips)
+    timeline = _clips(edit, fd)
     hh, mm, ss, ff = (int(p) for p in record_start.split(":"))
     minutes = hh * 60 + mm
     rec0 = (minutes * 60 + ss) * base + ff
@@ -165,7 +179,7 @@ def to_edl(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
         rec0 -= drop * (minutes - minutes // 10)
     mode = "DROP FRAME" if drop else "NON-DROP FRAME"
     lines = [f"TITLE: {_title(edit, title)[:70]}", f"FCM: {mode}", ""]
-    for n, clip in enumerate(clips, 1):
+    for n, clip in enumerate(timeline, 1):
         src_in, src_out = clip.start, clip.end
         rec_in, rec_out = rec0 + clip.start, rec0 + clip.end
         lines.append(
@@ -173,7 +187,11 @@ def to_edl(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
             f"{_timecode(src_in, base, drop)} {_timecode(src_out, base, drop)} "
             f"{_timecode(rec_in, base, drop)} {_timecode(rec_out, base, drop)}"
         )
-        lines.append(f"* FROM CLIP NAME: {clip.group}{PLACEHOLDER_EXT}")
+        if clips and clip.group in clips:
+            clip_name = Path(clips[clip.group]).name
+        else:
+            clip_name = f"{clip.group}{PLACEHOLDER_EXT}"
+        lines.append(f"* FROM CLIP NAME: {clip_name}")
         lines.append(f"* COMMENT: {clip.shot.id or f's{n}'}")
         lines.append("")
     return "\n".join(lines)
@@ -193,8 +211,12 @@ def _t(frames: int, fd: Fraction) -> str:
     return f"{frames * fd.numerator}/{fd.denominator}s"
 
 
-def _media_url(media_dir: Path, group: str) -> str:
-    posix = (media_dir / f"{group}{PLACEHOLDER_EXT}").resolve().as_posix()
+def _media_url(media_dir: Path, group: str, clips: Optional[Mapping[str, Path]] = None) -> str:
+    if clips and group in clips:
+        source = Path(clips[group]).expanduser()
+    else:
+        source = media_dir / f"{group}{PLACEHOLDER_EXT}"
+    posix = source.resolve().as_posix()
     if not posix.startswith("/"):  # Windows drive path: C:/...
         posix = "/" + posix
     return "file://" + quote(posix, safe="/:")
@@ -210,7 +232,8 @@ def _transition_frames(tr: Transition, fd: Fraction, clips_by_id: dict[str, _Cli
 
 
 def to_fcpxml(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
-              media_dir: Optional[Path] = None, beat_markers: bool = True) -> str:
+              media_dir: Optional[Path] = None, beat_markers: bool = True,
+              clips: Optional[Mapping[str, Path]] = None) -> str:
     """Return the edit as an FCPXML 1.10 document.
 
     ``media_dir`` is where the placeholder sources (``A.mov``, ``B.mov`` ...)
@@ -219,10 +242,11 @@ def to_fcpxml(edit: Edit, fps: Optional[float] = None, title: Optional[str] = No
     """
     rate = _timeline_fps(edit, fps)
     fd = frame_duration(rate)
-    clips = _clips(edit, fd)
+    _check_clip_groups(edit, clips)
+    timeline = _clips(edit, fd)
     name = _title(edit, title)
     media_dir = Path(media_dir) if media_dir is not None else Path.cwd()
-    total = clips[-1].end
+    total = timeline[-1].end
     source_frames = max(total, round(Fraction(edit.media.duration) / fd))
     width = edit.media.width or 1080
     height = edit.media.height or 1920
@@ -232,7 +256,7 @@ def to_fcpxml(edit: Edit, fps: Optional[float] = None, title: Optional[str] = No
     ET.SubElement(resources, "format", id="r1", frameDuration=_t(1, fd), width=str(width), height=str(height))
     ET.SubElement(resources, "effect", id="r2", name="Cross Dissolve", uid=CROSS_DISSOLVE_UID)
     asset_ids: dict[str, str] = {}
-    for clip in clips:
+    for clip in timeline:
         if clip.group in asset_ids:
             continue
         asset_id = f"r{3 + len(asset_ids)}"
@@ -240,7 +264,7 @@ def to_fcpxml(edit: Edit, fps: Optional[float] = None, title: Optional[str] = No
         asset = ET.SubElement(resources, "asset", id=asset_id, name=clip.group, start="0s",
                               duration=_t(source_frames, fd), hasVideo="1", format="r1",
                               videoSources="1")
-        ET.SubElement(asset, "media-rep", kind="original-media", src=_media_url(media_dir, clip.group))
+        ET.SubElement(asset, "media-rep", kind="original-media", src=_media_url(media_dir, clip.group, clips))
 
     library = ET.SubElement(root, "library")
     event = ET.SubElement(library, "event", name=name)
@@ -250,18 +274,18 @@ def to_fcpxml(edit: Edit, fps: Optional[float] = None, title: Optional[str] = No
     spine = ET.SubElement(sequence, "spine")
 
     markers = _markers(edit, fd, beat_markers)
-    clips_by_id = {c.shot.id: c for c in clips if c.shot.id}
+    clips_by_id = {c.shot.id: c for c in timeline if c.shot.id}
     dissolves = {
         tr.to_shot: tr for tr in edit.transitions()
         if tr.kind in DISSOLVE_KINDS and tr.to_shot in clips_by_id and tr.from_shot in clips_by_id
     }
     cursor = 0
-    for i, clip in enumerate(clips):
+    for i, clip in enumerate(timeline):
         if clip.start > cursor:  # hole in the analysed timeline
             ET.SubElement(spine, "gap", name="Gap", offset=_t(cursor, fd), start="0s",
                           duration=_t(clip.start - cursor, fd))
         tr = dissolves.get(clip.shot.id) if i else None
-        if tr is not None and clips[i - 1].end == clip.start:
+        if tr is not None and timeline[i - 1].end == clip.start:
             frames = _transition_frames(tr, fd, clips_by_id)
             half = frames // 2
             transition = ET.SubElement(spine, "transition", name="Cross Dissolve",
