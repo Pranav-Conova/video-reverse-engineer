@@ -8,7 +8,7 @@ from editast.ast.nodes import (
     Drop, Edit, MediaInfo, Music, Section, Shot, Timeline, Transition, assign_ids, shot_id,
 )
 from editast.cli import main
-from editast.export import ExportError, export, frame_duration, to_edl, to_fcpxml
+from editast.export import ExportError, export, frame_duration, to_edl, to_fcpxml, to_xmeml
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "demo-car-edit" / "youtube_N-va3tJzyT0.edit.json"
 
@@ -211,3 +211,93 @@ def test_cli_export(tmp_path, capsys):
     empty = tmp_path / "empty.edit.json"
     Edit().save(empty)
     assert main(["export", str(empty)]) == 1
+
+
+# --------------------------------------------------------------------------- FCP 7 XML
+
+
+def _xmeml(edit=None, **kwargs):
+    text = to_xmeml(edit if edit is not None else _edit(), **kwargs)
+    assert text.startswith('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>')
+    root = ET.fromstring(text)
+    assert root.tag == "xmeml" and root.get("version") == "5"
+    return root
+
+
+def test_xmeml_clip_positions_and_source_points():
+    root = _xmeml(media_dir=Path("media"))
+    sequence = root.find("sequence")
+    assert sequence.findtext("name") == "my edit"
+    assert sequence.findtext("duration") == "90"
+    assert sequence.findtext("rate/timebase") == "30" and sequence.findtext("rate/ntsc") == "FALSE"
+    chars = sequence.find("media/video/format/samplecharacteristics")
+    assert (chars.findtext("width"), chars.findtext("height")) == ("1080", "1920")
+    items = sequence.findall("media/video/track/clipitem")
+    assert [i.get("id") for i in items] == ["clipitem-1", "clipitem-2", "clipitem-3"]
+    assert [i.findtext("name") for i in items] == ["s1 (A)", "s2 (B)", "s3 (A)"]
+    assert [(i.findtext("start"), i.findtext("end")) for i in items] == [("0", "30"), ("30", "60"), ("60", "90")]
+    assert [(i.findtext("in"), i.findtext("out")) for i in items] == [("0", "30"), ("30", "60"), ("60", "90")]
+
+
+def test_xmeml_placeholder_files_are_defined_once_per_source_group():
+    track = _xmeml(media_dir=Path("media")).find("sequence/media/video/track")
+    files = [item.find("file") for item in track.findall("clipitem")]
+    assert [f.get("id") for f in files] == ["file-A", "file-B", "file-A"]
+    assert files[0].findtext("name") == "A.mov"
+    assert files[0].findtext("pathurl") == (Path("media").resolve() / "A.mov").as_uri()
+    assert files[1].findtext("name") == "B.mov"
+    assert len(files[2]) == 0  # the third clip refers back to the first definition of A
+
+
+def test_xmeml_dissolve_becomes_transition_and_cut_does_not():
+    track = _xmeml(_edit(kinds=("cut", "dissolve"))).find("sequence/media/video/track")
+    children = [child.tag for child in track]
+    assert children == ["clipitem", "clipitem", "transitionitem", "clipitem"]
+    transition = track.find("transitionitem")
+    # the detected span is 0.2 s = 6 frames, centred on the cut at frame 60
+    assert (transition.findtext("start"), transition.findtext("end")) == ("57", "63")
+    assert transition.findtext("alignment") == "center"
+    assert transition.findtext("effect/effectid") == "Cross Dissolve"
+    assert transition.findtext("effect/mediatype") == "video"
+
+    cuts = _xmeml(_edit(kinds=("cut", "cut"))).find("sequence/media/video/track")
+    assert cuts.findall("transitionitem") == []
+
+
+def test_xmeml_sequence_markers():
+    root = _xmeml(_edit(kinds=("whip", "cut")))
+    markers = [(m.findtext("in"), m.findtext("name")) for m in root.findall("sequence/marker")]
+    assert ("0", "Hook / Downbeat") in markers
+    assert ("27", "whip transition") in markers  # the whip starts 0.1 s before the cut at 1.0 s
+    assert ("60", "Drop / Downbeat") in markers
+    assert all(m.findtext("out") == "-1" for m in root.findall("sequence/marker"))
+    assert [int(frame) for frame, _ in markers] == sorted(int(frame) for frame, _ in markers)
+
+    no_beats = [(m.findtext("in"), m.findtext("name")) for m in _xmeml(beat_markers=False).findall("sequence/marker")]
+    assert not any(name == "Beat" for _, name in no_beats)
+
+
+def test_xmeml_ntsc_rate_sets_ntsc_flag():
+    sequence = _xmeml(_edit(fps=29.97, bounds=(0.0, 1.2, 2.5, 3.7))).find("sequence")
+    assert sequence.findtext("rate/timebase") == "30"
+    assert sequence.findtext("rate/ntsc") == "TRUE"
+
+
+def test_xmeml_keeps_holes_as_gaps_in_the_timeline():
+    edit = _edit(bounds=(0.0, 1.0, 2.0, 3.0))
+    shots = edit.shots()
+    shots[2].start, shots[2].end = 2.5, 3.5
+    items = _xmeml(edit).findall("sequence/media/video/track/clipitem")
+    assert [(i.findtext("start"), i.findtext("end")) for i in items][-1] == ("75", "105")
+
+
+def test_export_xml_format_and_cli(tmp_path):
+    assert export(_edit(), "xml") == to_xmeml(_edit())
+    with pytest.raises(ExportError, match="drop-frame"):
+        export(_edit(), "xml", drop_frame=True)
+    src = tmp_path / "clip.edit.json"
+    src.write_text(_edit().model_dump_json(), encoding="utf-8")
+    assert main(["export", str(src), "-f", "xml"]) == 0
+    out = tmp_path / "clip.xml"
+    assert out.is_file()
+    assert ET.parse(out).getroot().tag == "xmeml"

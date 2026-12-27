@@ -6,8 +6,10 @@ Two formats:
             Premiere Pro, Avid, Final Cut via converters).
 ``fcpxml``  FCPXML 1.10: clips, cross-dissolves for dissolves and fades, and
             markers on sections, beats, the drop and styled transitions.
-            Opens in DaVinci Resolve and Final Cut Pro. Premiere Pro reads
-            only the older FCP 7 XML, so use the EDL there.
+            Opens in DaVinci Resolve and Final Cut Pro.
+``xml``     Final Cut Pro 7 XML (xmeml version 5): the same clips,
+            cross-dissolves and markers. Premiere Pro cannot read FCPXML,
+            but it imports this older format, and DaVinci Resolve reads it too.
 
 Every shot becomes a clip from a placeholder source named after the shot's
 ``source_group`` (``A``, ``B`` ...). Shots without a group use ``SRC``. The
@@ -28,8 +30,8 @@ from xml.etree import ElementTree as ET
 
 from editast.ast.nodes import Edit, Shot, Transition
 
-ExportFormat = Literal["edl", "fcpxml"]
-FORMATS: tuple[ExportFormat, ...] = ("edl", "fcpxml")
+ExportFormat = Literal["edl", "fcpxml", "xml"]
+FORMATS: tuple[ExportFormat, ...] = ("edl", "fcpxml", "xml")
 
 #: Transition kinds exported as a cross-dissolve in FCPXML. Other styled
 #: transitions (whip, zoom, spin ...) are effects an editor rebuilds by hand,
@@ -309,11 +311,113 @@ def _markers(edit: Edit, fd: Fraction, beats: bool) -> list[tuple[int, str, bool
     return [(frame, " / ".join(labels), chapter) for frame, (labels, chapter) in sorted(out.items())]
 
 
+# --------------------------------------------------------------------------- FCP 7 XML (xmeml)
+
+
+def _xmeml_rate(parent: ET.Element, fd: Fraction) -> None:
+    """``<rate>`` with an integer timebase; NTSC rates (x/1001) set `` ntsc`` to TRUE."""
+    ntsc = fd.numerator == 1001  # frame_duration() snaps NTSC rates to 1001/N
+    rate = ET.SubElement(parent, "rate")
+    ET.SubElement(rate, "timebase").text = str(round(1 / fd))
+    ET.SubElement(rate, "ntsc").text = "TRUE" if ntsc else "FALSE"
+
+
+def to_xmeml(edit: Edit, fps: Optional[float] = None, title: Optional[str] = None,
+             media_dir: Optional[Path] = None, beat_markers: bool = True) -> str:
+    """Return the edit as a Final Cut Pro 7 XML document (``<xmeml version="5">``).
+
+    Premiere Pro imports this format, with the cross-dissolves and markers that
+    the EDL cannot carry. `` media_dir`` and `` beat_markers`` work as in
+    :func:``to_fcpxml``.
+    """
+    rate = _timeline_fps(edit, fps)
+    fd = frame_duration(rate)
+    clips = _clips(edit, fd)
+    name = _title(edit, title)
+    media_dir = Path(media_dir) if media_dir is not None else Path.cwd()
+    total = clips[-1].end
+    source_frames = max(total, round(Fraction(edit.media.duration) / fd))
+    width = edit.media.width or 1080
+    height = edit.media.height or 1920
+
+    root = ET.Element("xmeml", version="5")
+    sequence = ET.SubElement(root, "sequence", id="sequence-1")
+    ET.SubElement(sequence, "name").text = name
+    ET.SubElement(sequence, "duration").text = str(total)
+    _xmeml_rate(sequence, fd)
+    video = ET.SubElement(ET.SubElement(sequence, "media"), "video")
+    characteristics = ET.SubElement(ET.SubElement(video, "format"), "samplecharacteristics")
+    _xmeml_rate(characteristics, fd)
+    ET.SubElement(characteristics, "width").text = str(width)
+    ET.SubElement(characteristics, "height").text = str(height)
+    track = ET.SubElement(video, "track")
+
+    markers = _markers(edit, fd, beat_markers)
+    clips_by_id = {c.shot.id: c for c in clips if c.shot.id}
+    dissolves = {
+        tr.to_shot: tr for tr in edit.transitions()
+        if tr.kind in DISSOLVE_KINDS and tr.to_shot in clips_by_id and tr.from_shot in clips_by_id
+    }
+    defined_files: set[str] = set()
+    for i, clip in enumerate(clips):
+        tr = dissolves.get(clip.shot.id) if i else None
+        if tr is not None and clips[i - 1].end == clip.start:
+            frames = _transition_frames(tr, fd, clips_by_id)
+            half = frames // 2
+            start = max(0, clip.start - half)
+            transition = ET.SubElement(track, "transitionitem")
+            ET.SubElement(transition, "start").text = str(start)
+            ET.SubElement(transition, "end").text = str(start + frames)
+            ET.SubElement(transition, "alignment").text = "center"
+            _xmeml_rate(transition, fd)
+            effect = ET.SubElement(transition, "effect")
+            ET.SubElement(effect, "name").text = "Cross Dissolve"
+            ET.SubElement(effect, "effectid").text = "Cross Dissolve"
+            ET.SubElement(effect, "effectcategory").text = "Dissolve"
+            ET.SubElement(effect, "effecttype").text = "transition"
+            ET.SubElement(effect, "mediatype").text = "video"
+
+        item = ET.SubElement(track, "clipitem", id=f"clipitem-{i + 1}")
+        ET.SubElement(item, "name").text = f"{clip.shot.id or f's{i + 1}'} ({clip.group})"
+        ET.SubElement(item, "duration").text = str(source_frames)
+        _xmeml_rate(item, fd)
+        ET.SubElement(item, "start").text = str(clip.start)
+        ET.SubElement(item, "end").text = str(clip.end)
+        # Source in/out are the shot's position in the analysed video, as in the EDL and FCPXML.
+        ET.SubElement(item, "in").text = str(clip.start)
+        ET.SubElement(item, "out").text = str(clip.end)
+        file_id = "file-" + "".join(ch if ch.isalnum() else "_" for ch in clip.group)
+        if clip.group in defined_files:
+            ET.SubElement(item, "file", id=file_id)  # defined earlier; refer to it by id
+            continue
+        defined_files.add(clip.group)
+        file_el = ET.SubElement(item, "file", id=file_id)
+        ET.SubElement(file_el, "name").text = f"{clip.group}{PLACEHOLDER_EXT}"
+        ET.SubElement(file_el, "pathurl").text = _media_url(media_dir, clip.group)
+        _xmeml_rate(file_el, fd)
+        ET.SubElement(file_el, "duration").text = str(source_frames)
+        file_chars = ET.SubElement(
+            ET.SubElement(ET.SubElement(file_el, "media"), "video"), "samplecharacteristics")
+        _xmeml_rate(file_chars, fd)
+        ET.SubElement(file_chars, "width").text = str(width)
+        ET.SubElement(file_chars, "height").text = str(height)
+
+    for frame, value, _chapter in markers:
+        marker = ET.SubElement(sequence, "marker")
+        ET.SubElement(marker, "name").text = value
+        ET.SubElement(marker, "in").text = str(frame)
+        ET.SubElement(marker, "out").text = "-1"
+
+    ET.indent(root, space="  ")
+    body = ET.tostring(root, encoding="unicode")
+    return '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n\n' + body + "\n"
+
+
 # --------------------------------------------------------------------------- entry point
 
 
 def export(edit: Edit, fmt: ExportFormat, **kwargs) -> str:
-    """Render ``edit`` in ``fmt`` (``"edl"`` or ``"fcpxml"``)."""
+    """Render ``edit`` in ``fmt`` (``"edl"``, ``"fcpxml"`` or ``"xml"``)."""
     if fmt == "edl":
         kwargs.pop("media_dir", None)
         kwargs.pop("beat_markers", None)
@@ -322,4 +426,8 @@ def export(edit: Edit, fmt: ExportFormat, **kwargs) -> str:
         if kwargs.pop("drop_frame", False):
             raise ExportError("drop-frame timecode is only available for EDL")
         return to_fcpxml(edit, **kwargs)
+    if fmt == "xml":
+        if kwargs.pop("drop_frame", False):
+            raise ExportError("drop-frame timecode is only available for EDL")
+        return to_xmeml(edit, **kwargs)
     raise ExportError(f"unknown export format {fmt!r}; choose one of {', '.join(FORMATS)}")

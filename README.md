@@ -153,7 +153,7 @@ editast batch videos/ -o out/batch  # what do many viral edits have in common?
 editast compare a.edit.json b.edit.json             # structural similarity of two edits
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
 editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
-editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f edl for Premiere)
+editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f xml or -f edl for Premiere)
 editast bench --n 5                 # score the analyzers on synthetic ground truth
 editast schema -o edit.schema.json  # JSON Schema of the Edit AST
 ```
@@ -188,7 +188,7 @@ Every shot becomes a clip on the timeline. Its source is an offline placeholder 
 
 Section starts (hook, build, drop) and the drop are chapter markers. Beats and styled transitions (whip, zoom, spin ...) are markers, so you can rebuild them in your editor. Dissolves and fades become cross-dissolves.
 
-In DaVinci Resolve use **File > Import > Timeline**. Final Cut Pro opens the FCPXML directly. Premiere Pro cannot read FCPXML: import the EDL with **File > Import**.
+In DaVinci Resolve use **File > Import > Timeline**. Final Cut Pro opens the FCPXML directly. Premiere Pro cannot read FCPXML: export with `editast export ... -f xml` and import that Final Cut Pro 7 XML with **File > Import**, which keeps the dissolves and markers, or import the EDL, which has cuts only.
 
 ### 🐍 Use it from Python
 

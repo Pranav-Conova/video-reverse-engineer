@@ -12,7 +12,7 @@ Commands
 ``schema``              JSON schema of the Edit AST.
 ``fetch URL``           download a video with yt-dlp.
 ``batch INPUTS...``     analyse many videos and summarise what their edits have in common.
-``export FILE``         write an edit as a timeline for editing apps (FCPXML or CMX 3600 EDL).
+``export FILE``         write an edit as a timeline for editing apps (FCPXML, FCP 7 XML or CMX 3600 EDL).
 
 Optional parts (EditScript, reports, renderer, benchmark, analyzers) are
 imported inside the commands that need them, so one broken module only
@@ -695,17 +695,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="print the comparison result as JSON")
     p.set_defaults(func=cmd_compare)
 
-    p = sub.add_parser("export", help="write an edit as an FCPXML or EDL timeline (Resolve, Premiere, Final Cut)")
+    p = sub.add_parser("export", help="write an edit as an FCPXML, FCP 7 XML or EDL timeline (Resolve, Premiere, Final Cut)")
     p.add_argument("file", help="edit file (.json or .edit)")
-    p.add_argument("--format", "-f", choices=("fcpxml", "edl"), default="fcpxml",
-                   help="fcpxml: clips, dissolves and markers; edl: CMX 3600, cuts only (default fcpxml)")
+    p.add_argument("--format", "-f", choices=("fcpxml", "xml", "edl"), default="fcpxml",
+                   help="fcpxml: clips, dissolves and markers; xml: Final Cut Pro 7 XML for Premiere Pro; "
+                        "edl: CMX 3600, cuts only (default fcpxml)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
     p.add_argument("--fps", type=_positive_float, metavar="F", help="timeline frame rate (default: the source's)")
     p.add_argument("--drop-frame", action="store_true", help="EDL: use drop-frame timecode at 29.97 or 59.94 fps")
     p.add_argument("--title", help="timeline name (default: the source's name)")
     p.add_argument("--media-dir", metavar="DIR",
-                   help="FCPXML: folder the placeholder clips point to (default: the output's folder)")
-    p.add_argument("--no-beats", action="store_true", help="FCPXML: no markers on beats")
+                   help="FCPXML and XML: folder the placeholder clips point to (default: the output's folder)")
+    p.add_argument("--no-beats", action="store_true", help="FCPXML and XML: no markers on beats")
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("schema", help="print the Edit JSON schema")
