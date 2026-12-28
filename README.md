@@ -177,26 +177,6 @@ editast fit my_song.mp3 examples/youtube-car-edits -o out/fit
 editast render out/fit/my_song.<best>.edit.json --clips my_footage/ --music my_song.mp3 --music-start <S> -o mine.mp4
 ```
 
-### 🧪 Make variants for an A/B test
-
-Is the opening too long? Do the transitions help at all? `vary` writes copies of an edit that each change exactly **one** editing decision, so you can post them against each other, for example as Instagram [trial reels](https://about.fb.com/news/2024/12/trial-reels-try-content-non-followers/) or in an ad split test:
-
-```bash
-editast vary out/viral/viral.edit.json                                # all variants -> ./out/vary
-editast vary out/viral/viral.edit.json --only hook-short no-text      # or just some
-editast render out/vary/viral.hook-short.edit.json --clips my_footage/ --music my_song.mp3 --fit -o hook_short.mp4
-```
-
-| Variant | The one thing that changes |
-|---|---|
-| `hook-short`, `hook-long` | The opening shot is about half / twice as long, by whole beats. What is inside it (text, zooms) is squeezed or stretched with it; everything after it keeps its place in the song. |
-| `drop-early` | Whole shots leave the build, so the drop comes sooner. |
-| `hard-cuts` | Every styled transition is a hard cut. |
-| `no-effects` | The same cuts without zooms, flashes, speed changes and other effects. |
-| `no-text` | No on-screen text. |
-
-Render the original and the variants with the same clips and the same song. Every shot that did not change then shows the same part of the same clip in all of them. With `--fit`, check that `render` names the same drop of the song for each version: a longer opening needs more music before the drop. `vary` sets up a fair comparison; it does not predict which version wins.
-
 ### 🎬 Open the edit in DaVinci Resolve, Premiere or Final Cut
 
 ```bash
@@ -365,6 +345,26 @@ Analyze the edit, then render it with your clips: `editast render viral.edit.jso
 ### Can I make a CapCut-style template from any video?
 
 Yes, that is what `analyze` followed by `render` does. `editast analyze` turns the edit into an Edit AST, which works as a template: `editast render` keeps its cuts, transitions, zooms and beat timing and fills it with your clips and your song. It renders an MP4 directly; it does not create a project file for the CapCut app. To finish the edit in DaVinci Resolve, Final Cut or Premiere instead, `editast export` writes it as an FCPXML or EDL timeline.
+
+### How do I A/B test an edit?
+
+Is the opening too long? Do the transitions help at all? `vary` writes copies of an edit that each change exactly **one** editing decision, so you can post them against each other, for example as Instagram [trial reels](https://about.fb.com/news/2024/12/trial-reels-try-content-non-followers/) or in an ad split test:
+
+```bash
+editast vary out/viral/viral.edit.json                                # all variants -> ./out/vary
+editast vary out/viral/viral.edit.json --only hook-short no-text      # or just some
+editast render out/vary/viral.hook-short.edit.json --clips my_footage/ --music my_song.mp3 --fit -o hook_short.mp4
+```
+
+| Variant | The one thing that changes |
+|---|---|
+| `hook-short`, `hook-long` | The opening shot is about half / twice as long, by whole beats. What is inside it (text, zooms) is squeezed or stretched with it; everything after it keeps its place in the song. |
+| `drop-early` | Whole shots leave the build, so the drop comes sooner. |
+| `hard-cuts` | Every styled transition is a hard cut. |
+| `no-effects` | The same cuts without zooms, flashes, speed changes and other effects. |
+| `no-text` | No on-screen text. |
+
+Render the original and the variants with the same clips and the same song. Every shot that did not change then shows the same part of the same clip in all of them. With `--fit`, check that `render` names the same drop of the song for each version: a longer opening needs more music before the drop. `vary` sets up a fair comparison; it does not predict which version wins.
 
 ### Can I use it just for scene detection, beat sync or BPM detection?
 
