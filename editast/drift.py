@@ -71,6 +71,7 @@ import functools
 import itertools
 import math
 from dataclasses import dataclass, field
+from pathlib import PureWindowsPath
 from typing import Any, Callable, Hashable, Literal, Mapping, Optional, Sequence
 
 import numpy as np
@@ -83,7 +84,7 @@ from editast.ast.nodes import Edit
 from editast.bench.evaluate import BEAT_WINDOW, boundaries, edit_signature, signature_similarity
 from editast.fetch import is_url
 from editast.pipeline import STAGES, pattern_key, pattern_phrase
-from editast.report.tree import edit_metrics
+from editast.report.tree import edit_duration, edit_metrics
 
 REPORT_VERSION = "1.0"
 
@@ -308,6 +309,7 @@ def edit_features(edit: Edit) -> EditFeatures:
         }
     kinds = [kind for _, kind, _ in boundaries(edit)]
     has = {"has_music": edit.music is not None and edit.music.bpm is not None, "has_drop": drop is not None}
+    metrics = {key: v for key, v in metrics.items() if v is not None and math.isfinite(v)}  # NaN in a file: unknown
     return EditFeatures(
         metrics={metric.key: metrics.get(metric.key) for metric in METRICS},
         mixes={"transitions": _mix({k: kinds.count(k) for k in kinds}), "effects": _mix(m.effect_counts)},
@@ -482,7 +484,7 @@ def compare_cohorts(baseline: Sequence[NamedEdit], recent: Sequence[NamedEdit],
             new = others
     for role, cohort in (("baseline", base), ("recent", new)):
         if not cohort:
-            raise ValueError(f"no {role} edits to compare")
+            raise ValueError("; ".join([f"no {role} edits to compare", *warnings]))
     warnings += _cohort_warnings(base, new)
 
     fa, fb = [edit_features(e) for _, e in base], [edit_features(e) for _, e in new]
@@ -514,25 +516,31 @@ def compare_cohorts(baseline: Sequence[NamedEdit], recent: Sequence[NamedEdit],
 
 
 def _video_id(edit: Edit) -> Hashable:
-    """Identifies the analysed video: its URL, or its file name, length and cuts."""
+    """Identifies the analysed video: its URL, or its file name (without the folder), length and cuts."""
     source = edit.media.source
     if is_url(source):
         return source
-    return source, round(edit.media.duration, 1), tuple(round(t, 2) for t in edit.cut_times())
+    return PureWindowsPath(source).name, round(edit.media.duration, 1), tuple(round(t, 2) for t in edit.cut_times())
 
 
 def _unique(role: str, cohort: Sequence[NamedEdit], warnings: list[str]) -> list[NamedEdit]:
-    """The cohort's edits that have shots, one per video."""
+    """The cohort's edits that have something to compare, one per video."""
     seen: dict[Hashable, NamedEdit] = {}
+    repeats = 0
     for name, edit in cohort:
-        if not edit.shots():
-            warnings.append(f"{role}: skipped {name}, which has no shots")
-        else:
-            seen.setdefault(_video_id(edit), (name, edit))
-    repeats = sum(1 for _, edit in cohort if edit.shots()) - len(seen)
+        if missing := _missing(edit):
+            warnings.append(f"{role}: skipped {name}, which has no {missing}")
+            continue
+        repeats += _video_id(edit) in seen
+        seen.setdefault(_video_id(edit), (name, edit))
     if repeats:
         warnings.append(f"{role}: {_count(repeats, 'file')} repeated a video that was already counted")
     return list(seen.values())
+
+
+def _missing(edit: Edit) -> str:
+    """What an edit lacks to be compared at all (empty: nothing)."""
+    return "shots" if not edit.shots() else "length" if edit_duration(edit) <= 0 else ""
 
 
 def _cohort_warnings(base: Sequence[NamedEdit], new: Sequence[NamedEdit]) -> list[str]:
@@ -563,7 +571,7 @@ def _analysis_differences(base: Sequence[Edit], new: Sequence[Edit]) -> list[str
 
     out = []
     settings = {"version": lambda p: p.get("version")}
-    settings |= {k: nested("config", k) for k in ("analysis_long_side", "target_fps", "beat_tolerance")}
+    settings |= {k: nested("config", k) for k in ("analysis_long_side", "target_fps", "max_duration", "beat_tolerance")}
     for name, get in settings.items():
         a, b = seen(base, get), seen(new, get)
         if a and b and a != b:
@@ -861,8 +869,8 @@ def _nearest_mean(similarities: np.ndarray) -> float:
 def _score_candidate(candidate: NamedEdit, recent: Sequence[NamedEdit], fb: Sequence[EditFeatures],
                      similar: np.ndarray) -> Candidate:
     name, edit = candidate
-    if not edit.shots():
-        raise ValueError(f"the candidate {name} has no shots")
+    if missing := _missing(edit):
+        raise ValueError(f"the candidate {name} has no {missing}")
     n = len(recent)
     signature = edit_signature(edit)
     sims = np.array([signature_similarity(signature, edit_signature(e)) for _, e in recent])

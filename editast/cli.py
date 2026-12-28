@@ -654,8 +654,11 @@ def _load_cohort(inputs: Sequence[str], warnings: list[str]) -> list[tuple[str, 
         if Path(item).exists() or not any(c in item for c in "*?["):
             paths.append(item)
             continue
-        # PowerShell and cmd hand wildcards over unexpanded.
-        found = sorted(f for f in glob.glob(item, recursive=True)
+        # PowerShell and cmd hand wildcards over unexpanded. The part that exists is taken literally: "[2026] sep/*".
+        parts = Path(item).parts
+        known = next((i for i in range(len(parts), 0, -1) if Path(*parts[:i]).exists()), 0)
+        pattern = os.path.join(glob.escape(str(Path(*parts[:known]))), *parts[known:]) if known else item
+        found = sorted(f for f in glob.glob(pattern, recursive=True)
                        if Path(f).is_dir() or Path(f).suffix.lower() in (".json", ".edit"))
         if not found:
             raise CliError(f"no edit file matches {item}")
@@ -681,6 +684,8 @@ def cmd_drift(args: argparse.Namespace, ui: _Ui) -> int:
         raise CliError("; ".join([str(exc), *skipped])) from exc
     report.warnings[:0] = skipped
 
+    for warning in report.warnings:  # before the numbers they are about
+        ui.warn(warning)
     table = Table(title=f"format drift: {report.baseline.n} baseline vs {report.recent.n} recent video(s)",
                   box=box.SIMPLE_HEAD, caption="drift: 0 = what chance alone gives, 1 = the two sets do not overlap")
     for col in ("feature", "baseline", "recent", "change", "drift", "status"):
@@ -693,8 +698,6 @@ def cmd_drift(args: argparse.Namespace, ui: _Ui) -> int:
     ui.out.print(table)
     for line in drift.summary_lines(report):
         ui.out.print(Text(line), soft_wrap=True)
-    for warning in report.warnings:
-        ui.warn(warning)
     out = Path(args.output) if args.output else Path("out") / "drift"
     ui.out.print(Text(f"wrote {_write_json(out / 'drift.json', report.model_dump(mode='json'))}"))
     try:

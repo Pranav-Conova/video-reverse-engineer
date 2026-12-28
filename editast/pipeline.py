@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import math
 import statistics
 import time
 from dataclasses import dataclass, field
@@ -287,7 +288,9 @@ _PHRASES = {
 
 def pattern_key(rule: str, params: dict[str, Any]) -> str:
     """Name a pattern is counted under across videos, e.g. ``cut_every_n_beats[n=1]``."""
-    return f"{rule}[n={params['n']:g}]" if rule == "cut_every_n_beats" and "n" in params else rule
+    n = params.get("n")
+    known = rule == "cut_every_n_beats" and isinstance(n, (int, float)) and math.isfinite(n)
+    return f"{rule}[n={n:g}]" if known else rule
 
 
 def pattern_phrase(key: str) -> str:

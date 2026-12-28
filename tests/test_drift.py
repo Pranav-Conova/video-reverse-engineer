@@ -341,6 +341,37 @@ def test_repeats_count_once_and_empty_edits_are_skipped():
     assert "baseline: 1 file repeated a video that was already counted" in report.warnings
 
 
+def test_zero_length_videos_are_skipped():
+    videos = cohort("v", 6, seed=0)
+    flat = [(f"z{i}", make_edit(f"z{i}", [0.0, 0.0])) for i in range(2)]
+    report = compare_cohorts([*videos, *flat], cohort("w", 6, seed=5))
+    assert report.baseline.n == 6 and "baseline: skipped z0, which has no length" in report.warnings
+    with pytest.raises(ValueError, match="no recent edits to compare; recent: skipped z0, which has no length"):
+        compare_cohorts(videos, flat)
+
+
+def test_numbers_that_are_not_finite_are_unknown():
+    videos = cohort("new", 6, seed=2)
+    videos[0][1].shots()[1].start = float("nan")
+    videos[1][1].patterns = [Pattern(rule="cut_every_n_beats", params={"n": n}) for n in (None, "2", float("nan"))]
+    report = compare_cohorts(cohort("old", 6, seed=1), videos)
+    f = by_key(report)["opening_shot"]
+    assert (f.n_recent, f.recent_values[0]) == (5, None) and "nan" not in report.model_dump_json().lower()
+    assert "cut_every_n_beats" in [s.name for s in by_key(report)["patterns"].shares]
+    json.dumps(report.model_dump(mode="json"), allow_nan=False)
+
+
+def test_one_file_in_two_folders_is_one_video():
+    videos = cohort("clip", 6, seed=1)
+    twin = videos[2][1].model_copy(deep=True)
+    for _, edit in videos:
+        edit.media.source = "december/" + edit.media.source
+    twin.media.source = "C:\\drafts\\clip2.mp4"
+    report = compare_cohorts([("copy", twin), *cohort("b", 6, seed=2)], videos, ("mine", twin))
+    assert report.recent.n == 5 and "clip2" not in [near.video for near in report.candidate.nearest]
+    assert any("1 video in both cohorts" in w for w in compare_cohorts([("copy", twin)], videos).warnings)
+
+
 def test_cohorts_analysed_differently_are_flagged():
     old, new = cohort("old", 5, seed=1), cohort("new", 5, seed=2)
     for edits, version, text, side in ((old, "0.1.0", "ok (ocr: rapidocr)", 320), (new, "0.2.0", "disabled", 480)):
@@ -351,6 +382,11 @@ def test_cohorts_analysed_differently_are_flagged():
     assert "version 0.1.0 vs 0.2.0" in warning and "analysis_long_side 320 vs 480" in warning
     assert "text analysis ran on 100% vs 0% of the videos" in warning
     assert "audio" not in warning and "target_fps" not in warning
+    for edits, seconds in ((old, 10.0), (new, 300.0)):  # the first 10 s of a video against whole ones
+        for _, edit in edits:
+            edit.provenance = {"config": {"max_duration": seconds}}
+    (warning,) = compare_cohorts(old, new).warnings
+    assert "analysed differently (max_duration 10.0 vs 300.0)" in warning
 
 
 # --------------------------------------------------------------------------- candidate
@@ -529,6 +565,31 @@ def test_cli_drift_reads_editscript_and_names_equal_files_apart(tmp_path, capsys
     report = DriftReport.model_validate_json((tmp_path / "out" / "drift" / "drift.json").read_text(encoding="utf-8"))
     assert report.baseline.videos == ["day0/clip", "day1/clip"]
     assert "only 2 baseline and 1 recent video(s)" in capsys.readouterr().err.replace("\n", " ")
+
+
+def test_cli_drift_warns_before_the_numbers(tmp_path, monkeypatch):
+    from rich.console import Console
+
+    lines = []
+    monkeypatch.setattr(Console, "print", lambda self, *args, **kwargs: lines.append(str(args[0])))
+    main(["drift", "--baseline", str(save(tmp_path / "a", cohort("a", 3, seed=1))),
+          "--recent", str(save(tmp_path / "b", cohort("b", 3, seed=2))), "-o", str(tmp_path / "out")])
+    assert "read every number below as an anecdote" in lines[0] and "Table" in lines[1]
+
+
+def test_cli_drift_takes_an_existing_folder_literally(tmp_path, capsys):
+    folder = save(tmp_path / "[2026] sept", cohort("v", 5, seed=0))
+    assert main(["drift", "--baseline", str(folder / "*.edit.json"), "--recent", str(folder / "v[0-3].edit.*"),
+                 "-o", str(tmp_path / "out")]) == 0
+    assert "format drift: 5 baseline vs 4 recent video(s)" in capsys.readouterr().out
+
+
+def test_cli_drift_says_why_a_set_is_empty(tmp_path, capsys):
+    old, new = save(tmp_path / "old", cohort("v", 5, seed=0)), save(tmp_path / "new", cohort("solo", 1, seed=1))
+    assert main(["drift", "--baseline", str(old), "--recent", str(new),
+                 "--candidate", str(new / "solo0.edit.json"), "-o", str(tmp_path / "out")]) == 1
+    error = " ".join(capsys.readouterr().err.split())
+    assert "no recent edits to compare" in error and "candidate solo0 is one of the recent videos" in error
 
 
 def test_cli_drift_errors(tmp_path, capsys):
