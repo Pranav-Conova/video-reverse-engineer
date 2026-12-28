@@ -347,6 +347,11 @@ def save(folder: Path, videos: Sequence[tuple[str, Edit]]) -> Path:
     return folder
 
 
+def unwrapped(text: str) -> str:
+    """Console output with the paths that were too long for one line put back together."""
+    return text.replace("\n", "")
+
+
 def test_cli_drift_writes_a_report(tmp_path, capsys):
     old = save(tmp_path / "old", cohort("old", 8, seed=1))
     save(tmp_path / "new", cohort("new", 8, seed=2, opening=2.0, shot=0.5, kinds=("cut", "cut", "whip")))
@@ -359,8 +364,8 @@ def test_cli_drift_writes_a_report(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "format drift: 8 baseline vs 8 recent video(s)" in captured.out
     assert "transitions: whip" in captured.out and "+30 pts" in captured.out and "overall: drifting" in captured.out
-    assert "candidate mine: novel" in captured.out and "drift.json" in captured.out
-    assert "skipped" in captured.err and "broken.edit.json" in captured.err
+    assert "candidate mine: novel" in captured.out and "drift.json" in unwrapped(captured.out)
+    assert "skipped" in captured.err and "broken.edit.json" in unwrapped(captured.err)
 
     text = (out / "drift.json").read_text(encoding="utf-8")
     report = DriftReport.model_validate_json(text)
