@@ -30,7 +30,7 @@ editast --version || pip install "editast[ocr,fetch]"
 | The edit in Resolve or Final Cut | `editast export clip.edit.json` |
 | The edit in Premiere | `editast export clip.edit.json --format edl` |
 
-`editast COMMAND --help` lists all options.
+`editast --help` lists every command of the installed version; it can have more than this table. `editast COMMAND --help` lists the options.
 
 ## Read the result without flooding the context
 
