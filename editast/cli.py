@@ -6,6 +6,7 @@ Commands
                         and ``<stem>.report.html``; prints the tree and a summary.
 ``show FILE``           print a saved edit (``.json`` or ``.edit``) as tree / dsl / compact / json / summary.
 ``render TEMPLATE``     replay an edit over your own clips (optionally retimed or fitted to new music).
+``shotlist EDIT``       what to film to remake an edit: footage, camera and text per clip (optionally CSV and a page).
 ``fit SONG TEMPLATES``  fit analysed edits to a song (tempo, drop) and write the best one's AST.
 ``bench``               synthetic benchmark: generate edits with a known AST, analyse, score.
 ``compare A B``         structural similarity of two edits, or a full score with ``--truth`` (optionally ``--json``).
@@ -371,6 +372,44 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def cmd_shotlist(args: argparse.Namespace, ui: _Ui) -> int:
+    shotlist = _require("editast.shotlist", "the shot list")
+    edit = _load_edit(args.file)
+    video = Path(args.video) if args.video else None
+    if video is not None and not video.is_file():
+        raise CliError(f"no such video: {video}")
+    shots = shotlist.shot_list(edit)
+    if not shots.clips:
+        raise CliError("the edit has no shots, so there is nothing to film")
+    for line in shotlist.summary_lines(shots, width=max(40, min(ui.out.width, 100))):
+        ui.out.print(Text(line), soft_wrap=True)
+    if not args.output:
+        if video is not None:
+            ui.warn("--video only adds frames to the page: use it with -o OUT_DIR")
+        return 0
+    name, out_dir = _stem(Path(args.file)), Path(args.output)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    table = out_dir / f"{name}.shotlist.csv"
+    table.write_text(shotlist.to_csv(shots), encoding="utf-8", newline="")
+    ui.out.print(Text(f"wrote {table}"))
+    page = _require("editast.report.shotlist", "the shot list page")
+    frames: dict[int, str] = {}
+    source = video or page.local_video(edit.media.source)
+    if source is not None:
+        try:
+            frames = page.clip_frames(shots, source)
+        except Exception as exc:
+            ui.warn(f"no frames on the page: {_reason(exc)}")
+        else:
+            missing = sum(not c.is_blip for c in shots.clips) - len(frames)
+            if missing:
+                ui.warn(f"{source} ends before the edit does: {missing} clip(s) have no frame. Is it the right video?")
+    path = out_dir / f"{name}.shotlist.html"
+    path.write_text(page.shotlist_html(shots, name, frames), encoding="utf-8")
+    ui.out.print(Text(f"wrote {path}"))
+    return 0
+
+
 def _song(music: Path) -> Any:
     """The song's music analysis (an :class:`editast.fit.Song`)."""
     fit = _require("editast.fit", "music analysis")
@@ -692,6 +731,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--size", type=_parse_size, metavar="WxH", help="output size, e.g. 1080x1920")
     p.add_argument("--fps", type=_positive_float, metavar="F", help="output frame rate")
     p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("shotlist", help="list what to film to remake an edit with your own footage")
+    p.add_argument("file", metavar="EDIT", help="edit file (.json or .edit)")
+    p.add_argument("--video", metavar="FILE", help="the original video, for a frame of every clip on the page "
+                                                   "(default: the analysed file, when it is still there)")
+    p.add_argument("-o", "--output", metavar="OUT_DIR",
+                   help="also write <name>.shotlist.csv (one row per shot) and <name>.shotlist.html (a page to print)")
+    p.set_defaults(func=cmd_shotlist)
 
     p = sub.add_parser("fit", help="fit edit templates to a song and write the best fit's AST")
     p.add_argument("song", help="audio or video file with the music")
