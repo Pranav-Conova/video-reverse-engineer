@@ -7,6 +7,7 @@ Commands
 ``show FILE``           print a saved edit (``.json`` or ``.edit``) as tree / dsl / compact / json / summary.
 ``render TEMPLATE``     replay an edit over your own clips (optionally retimed or fitted to new music).
 ``fit SONG TEMPLATES``  fit analysed edits to a song (tempo, drop) and write the best one's AST.
+``vary FILE``           variants of an edit for an A/B test, each with one editing decision changed.
 ``bench``               synthetic benchmark: generate edits with a known AST, analyse, score.
 ``compare A B``         structural similarity of two edits, or a full score with ``--truth`` (optionally ``--json``).
 ``schema``              JSON schema of the Edit AST.
@@ -446,6 +447,38 @@ def cmd_fit(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def cmd_vary(args: argparse.Namespace, ui: _Ui) -> int:
+    vary = _require("editast.vary", "test variants")
+    source = Path(args.file)
+    edit = _load_edit(args.file)
+    try:
+        variants = vary.make_variants(edit, args.only, base=source.name)
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    out_dir = Path(args.output) if args.output else Path("out") / "vary"
+    made = [(v.edit, out_dir / f"{_stem(source)}.{v.name}.edit.json") for v in variants if v.edit is not None]
+    for _, path in made:
+        _check_output(path, [("edit", source)])
+    table = Table(box=box.SIMPLE, title=escape(f"Variants of {source.name} ({edit.media.duration:.1f} s)"))
+    table.add_column("variant", no_wrap=True)
+    table.add_column("what changed", overflow="fold")
+    table.add_column("length", justify="right", no_wrap=True)
+    for v in variants:
+        if v.edit is None:
+            table.add_row(v.name, Text(f"skipped: {v.skipped}", style="dim"), "-")
+        else:
+            table.add_row(v.name, Text(v.change), f"{v.edit.media.duration:.1f} s")
+    ui.out.print(table)
+    if not made:
+        raise CliError(f"no variant to write for {source}")
+    for variant, path in made:
+        ui.out.print(Text(f"wrote {variant.save(path)}"), soft_wrap=True)
+    song = " --music SONG --fit" if edit.music is not None and edit.music.bpm else ""
+    ui.info(f"render each of them and {source} with the same clips{' and song' if song else ''}: "
+            f"editast render {made[0][1]} --clips YOUR_CLIPS{song}")
+    return 0
+
+
 def _collect_edits(paths: Sequence[str]) -> list[Path]:
     """Edit files from file and folder arguments (folders: ``*.edit.json``, recursively)."""
     out: list[Path] = []
@@ -700,6 +733,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", metavar="OUT_DIR", help="output folder (default ./out/fit)")
     p.add_argument("--top", type=int, default=10, metavar="N", help="templates shown in the ranking (default 10)")
     p.set_defaults(func=cmd_fit)
+
+    p = sub.add_parser("vary", help="write variants of an edit for an A/B test, each with one decision changed")
+    p.add_argument("file", help="edit file (.json or .edit)")
+    p.add_argument("--only", nargs="+", metavar="NAME",
+                   help="only these variants: hook-short, hook-long, drop-early, hard-cuts, no-effects, no-text")
+    p.add_argument("-o", "--output", metavar="OUT_DIR", help="output folder (default ./out/vary)")
+    p.set_defaults(func=cmd_vary)
 
     p = sub.add_parser("bench", parents=[analysis], help="score the analyzers on synthetic edits with a known AST")
     p.add_argument("--n", type=int, default=5, help="number of cases (default 5)")
