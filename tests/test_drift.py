@@ -137,6 +137,15 @@ def test_mix_distance_is_the_jensen_shannon_distance_and_needs_no_smoothing():
     assert 0.0 < got.distance < 1.0 and got.p_value == pytest.approx(2 / 20)  # the real split and its mirror image
 
 
+def test_equally_varied_but_faster_is_rarely_called_converged():
+    """Relative to its median the spread is the same, so this may only happen by chance (5% per number)."""
+    rng = np.random.default_rng(5)
+    pairs = [(np.exp(0.35 * rng.normal(size=6)), 0.35 * np.exp(0.35 * rng.normal(size=6))) for _ in range(300)]
+    assert np.mean([drift._converged(a, b) for a, b in pairs]) < 0.09  # 19% when the spread is taken in seconds
+    a = np.array([2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0])
+    assert drift._converged(a, 2.0 + 0.01 * a) and not drift._converged(a, np.zeros(8))  # gone is not converged
+
+
 # --------------------------------------------------------------------------- cohorts
 
 
@@ -199,6 +208,47 @@ def test_a_kind_that_was_always_everywhere_is_not_saturating():
     report = compare_cohorts(cohort("old", 8, seed=1, kinds=("whip",)), cohort("new", 8, seed=2, kinds=("whip",)))
     f = by_key(report)["transitions"]
     assert f.status == "stable" and f.saturated_kinds == [] and f.summary == "transition mix: no change"
+
+
+def test_a_change_too_small_to_notice_is_not_drift():
+    """Six videos of 0.4333 s shots against six of 0.4334 s: fully separated, and only rounding."""
+    report = compare_cohorts([(f"a{i}", make_edit(f"a{i}", [0.4333] * 30)) for i in range(6)],
+                             [(f"b{i}", make_edit(f"b{i}", [0.4334] * 30)) for i in range(6)])
+    f = by_key(report)["median_shot"]
+    assert f.distance == 1.0 and f.q_value <= drift.FALSE_DISCOVERY_RATE and f.size < 0.001
+    assert (f.status, f.drift) == ("stable", 0.0)
+    assert report.overall.status == "stable" and report.overall.drift == 0.0
+
+
+def test_a_large_change_is_not_called_stable():
+    """The hook of 8 videos halved, but these 8 vary so much that chance could do that (p = 0.28)."""
+    report = compare_cohorts(cohort("a", 8, seed=29), cohort("b", 8, seed=30, opening=2.6))
+    f = by_key(report)["opening_shot"]
+    assert f.relative_change < -0.45 and f.size > drift.LARGE_CHANGE[0] and f.drift < drift.MATERIAL
+    text = "\n".join(drift.summary_lines(report))
+    assert f.status == "inconclusive" and "possible shifts" in text
+    assert "(1 = same editing)" in text and "converg" not in text + drift_html(report)  # nobody tested that
+
+
+def test_a_change_of_the_spread_is_described():
+    recent = [video for opening, n in ((0.5, 12), (2.0, 1), (8.0, 12))
+              for video in cohort(f"b{opening}_", n, seed=n, opening=opening, spread=0.05 if n > 1 else 0.0)]
+    report = compare_cohorts(cohort("a", 24, seed=3, opening=2.0, spread=0.05), recent)
+    f = by_key(report)["opening_shot"]
+    assert f.status == "drifting" and abs(f.relative_change) < 0.05 and f.size > 1.0
+    assert "; half of the recent videos are at 0.50 s to 8.00 s (1.98 s to 2.10 s before)" in f.summary
+
+
+def test_a_change_of_the_spread_around_zero_is_described():
+    """Most videos do not cut before the drop; the others went from one cut in 5 s to four."""
+    def videos(prefix, still, before):
+        lengths = [([5.0] if i < still else before) + [0.5] * (9 + i) for i in range(12)]
+        return [(f"{prefix}{i}", make_edit(f"{prefix}{i}", v, drop=5.0)) for i, v in enumerate(lengths)]
+
+    f = by_key(compare_cohorts(videos("a", 8, [2.5, 2.5]), videos("b", 7, [1.0] * 5)))["cut_rate_before_drop"]
+    assert (f.status, f.relative_change) == ("inconclusive", None)
+    assert f.summary == ("cut rate before drop: same median (0/min); half of the recent videos are at 0/min to 48/min "
+                         "(0/min to 12/min before)")
 
 
 def test_a_habit_that_is_gone_is_drift_and_not_a_lack_of_videos():

@@ -25,6 +25,11 @@ largest change in a share of videos for its users and for patterns. The clearer 
 the two looks at a mix counts, with its p-value doubled. Unlike PSI or KL
 divergence, Jensen-Shannon needs no smoothing for a kind missing on one side.
 
+**Size** of a number's change: the area between the two distributions (Wasserstein
+distance), relative to the baseline median, or in points for a share. The distance
+only says how cleanly the cohorts separate, the size whether anyone would notice.
+A change smaller than :data:`SMALL_CHANGE` counts as no drift, whatever the test says.
+
 **Drift.** Two small cohorts drawn from the *same* videos are already some distance
 apart. So the videos are split at random into two groups of the same sizes, many
 times (every possible split when there are few), and
@@ -37,16 +42,17 @@ times (every possible split when there are few), and
 **Status** of a feature:
 
 * ``drifting``: a distance of at least :data:`MATERIAL` with ``q_value`` up to
-  :data:`FALSE_DISCOVERY_RATE`.
+  :data:`FALSE_DISCOVERY_RATE`, and for a number a size of at least :data:`SMALL_CHANGE`.
 * ``saturated``: the same, and the recent videos converged on one way of doing it,
   the sign of a worn-out format. For a number, its interquartile range at least
-  halved, also relative to the median if that shrank; for mixes and patterns, one
-  kind went from optional to near-universal (in :data:`UNIVERSAL` of the recent
-  videos).
-* ``stable``: no further apart than chance explains, or by too little to matter.
-* ``inconclusive``: looks shifted (drift of at least :data:`MATERIAL`), but the
-  videos are too few to tell it from chance; or fewer than :data:`SMALL_COHORT`
-  videos on a side have the feature, which is too few for any verdict.
+  halved (relative to the median if that shrank) by more than chance explains; for
+  mixes and patterns, one kind went from optional to near-universal (in
+  :data:`UNIVERSAL` of the recent videos).
+* ``stable``: no shift found, or one too small to matter. Small sets can miss one.
+* ``inconclusive``: looks shifted (drift of at least :data:`MATERIAL`, or a size of
+  at least :data:`LARGE_CHANGE`), but chance could explain it; or fewer than
+  :data:`SMALL_COHORT` videos on a side have the feature, because the set is small
+  or because the habit is gone. A drop that is gone shows up under patterns.
 
 **Candidate.** :func:`compare_cohorts` can also place one edit against the recent
 cohort. Its ``saturation`` is its mean :func:`~editast.bench.evaluate.similarity`
@@ -67,7 +73,7 @@ from typing import Any, Callable, Hashable, Literal, Mapping, Optional, Sequence
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 from scipy.special import rel_entr
-from scipy.stats import false_discovery_control, fisher_exact
+from scipy.stats import false_discovery_control, fisher_exact, wasserstein_distance
 
 import editast
 from editast.ast.nodes import Edit
@@ -82,6 +88,8 @@ SMALL_COHORT = 5  # videos per cohort a verdict needs; the report warns below th
 MIN_VALUES = 3  # videos per cohort needed to measure the drift at all
 MIN_LEAD = 1.0  # s of video needed on both sides of a drop to compare the pace around it
 MATERIAL = 0.2  # distance that matters: two normal distributions half a standard deviation apart
+SMALL_CHANGE = (0.05, 0.03)  # size of a number's change that never matters: of the baseline median, or in points
+LARGE_CHANGE = (0.25, 0.10)  # size that is not called stable, even if chance could explain it
 FALSE_DISCOVERY_RATE = 0.1  # expected share of false alarms among the flagged features
 MAX_SPLITS = 5000  # random splits when there are too many to try them all
 CONVERGED = 0.5  # recent / baseline interquartile range at which a number has converged
@@ -134,9 +142,12 @@ class Feature(_Model):
     kind: Literal["number", "mix", "patterns"]
     unit: str = Field(description="s, share (0..1), /min or x")
     status: Status
-    drift: Optional[float] = Field(description="0 = chance level, 1 = complete separation; "
-                                               "null when too few videos have the feature")
+    drift: Optional[float] = Field(description="0 = chance level or a change too small to matter, 1 = complete "
+                                               "separation; null when too few videos have the feature")
     distance: Optional[float] = Field(description="raw distance between the cohorts, 0..1")
+    size: Optional[float] = Field(default=None, description="numbers: area between the two distributions, relative to "
+                                                            "the baseline median (the largest value if that is 0), or "
+                                                            "in points (0..1) for a share")
     basis: Optional[Literal["share", "videos"]] = Field(
         default=None, description="mixes: which look was clearer and gave the drift, distance and p_value: the `share` "
                                   "of a video's transitions / effects, or the `videos` that use a kind")
@@ -161,12 +172,14 @@ class Cohort(_Model):
     n: int
     videos: list[str]
     similarity: Optional[float] = Field(description="mean pairwise `editast compare` similarity: how alike "
-                                                    "the videos are; rising means the format is converging")
+                                                    "the videos are (1 = same editing; not tested against chance)")
 
 
 class Overall(_Model):
     drift: Optional[float] = Field(description="mean drift of the features that could be tested, 0..1")
-    status: Literal["stable", "drifting", "inconclusive"]
+    status: Literal["stable", "drifting", "inconclusive"] = Field(
+        description="drifting: a feature is drifting or saturated; inconclusive: none is, but the mean drift is at "
+                    "least 0.2, most tested features are inconclusive, or a side has fewer than 5 videos")
     drifting: list[str] = Field(description="feature keys by status")
     saturated: list[str]
     stable: list[str]
@@ -392,17 +405,32 @@ def _quartiles(values: np.ndarray) -> Quartiles:
     return Quartiles(median=_round(median), q1=_round(q1), q3=_round(q3))
 
 
+def _size(gap: float, a: np.ndarray, b: np.ndarray, unit: str) -> float:
+    """``gap`` relative to the median of ``a`` (the largest value if that is 0), or as it is for a share."""
+    scale = 1.0 if unit == "share" else float(np.median(a)) or float(max(a.max(), b.max()))
+    return float(gap) / scale if scale > _EPS else 0.0
+
+
+def _small(size: Optional[float], unit: str) -> bool:
+    """Is a change of this :func:`_size` too small for anyone to notice?"""
+    return size is not None and size < SMALL_CHANGE[unit == "share"]
+
+
 def _converged(a: np.ndarray, b: np.ndarray) -> bool:
     """Did the interquartile range at least halve from ``a`` to ``b``, by more than chance?
 
-    When the median shrank, the range has to halve relative to it: edits that all
-    became twice as fast are as varied as before. The test centres each cohort on
-    its median, so that a shift alone does not count.
+    Each cohort is centred on its median, so that a shift alone does not count, and
+    divided by it when the median shrank: edits that all became twice as fast are as
+    varied as before. A number that fell to 0 is gone, not converged.
     """
-    (low_a, mid_a, high_a), (low_b, mid_b, high_b) = (np.percentile(v, [25, 50, 75]) for v in (a, b))
-    if high_b - low_b > CONVERGED * (high_a - low_a) * min(1.0, mid_b / max(mid_a, _EPS)) + _EPS or high_a <= low_a:
+    mid_a, mid_b = np.median(a), np.median(b)
+    if mid_b <= _EPS:
         return False
-    pooled = np.concatenate([a - mid_a, b - mid_b])
+    a, b = ((a - mid_a) / mid_a, (b - mid_b) / mid_b) if mid_b < mid_a else (a - mid_a, b - mid_b)
+    range_a, range_b = (np.subtract(*np.percentile(v, [75, 25])) for v in (a, b))
+    if range_a <= _EPS or range_b > CONVERGED * range_a + _EPS:
+        return False
+    pooled = np.concatenate([a, b])
 
     def recent_part(splits: np.ndarray) -> np.ndarray:  # iqr(b) / (iqr(a) + iqr(b))
         rows = np.broadcast_to(pooled, splits.shape)
@@ -550,11 +578,14 @@ def _analysis_differences(base: Sequence[Edit], new: Sequence[Edit]) -> list[str
 def _number_feature(metric: Metric, fa: Sequence[EditFeatures], fb: Sequence[EditFeatures]) -> Feature:
     a, b = _known(metric, fa), _known(metric, fb)
     test = _test(_ks_distance(np.concatenate([a, b])), a.size, b.size)
+    size = _round(_size(wasserstein_distance(a, b), a, b, metric.unit)) if a.size and b.size else None
+    if test and _small(size, metric.unit):
+        test.drift = 0.0
     qa, qb = (_quartiles(v) if v.size else None for v in (a, b))
     change = _round(qb.median - qa.median) if qa and qb else None
     return _feature(
         metric.key, metric.label, "number", metric.unit, a.size, b.size, test,
-        converged=test is not None and _converged(a, b), baseline=qa, recent=qb,
+        converged=test is not None and _converged(a, b), size=size, baseline=qa, recent=qb,
         baseline_values=_values(metric, fa), recent_values=_values(metric, fb), change=change,
         relative_change=_round(change / qa.median) if qa and change is not None and qa.median > 0 else None,
     )
@@ -620,11 +651,18 @@ def _set_statuses(features: Sequence[Feature]) -> None:
         if f.distance is None or f.drift is None or f.q_value is None \
                 or min(f.n_baseline, f.n_recent) < SMALL_COHORT:
             f.status = "inconclusive"
+        elif _small(f.size, f.unit):
+            f.status = "stable"
         elif f.distance < MATERIAL or f.q_value > FALSE_DISCOVERY_RATE:
-            f.status = "stable" if f.drift < MATERIAL else "inconclusive"
+            f.status = "inconclusive" if _looks_shifted(f) else "stable"
         if f.status != "saturated":
             f.saturated_kinds = []
         f.summary = _summary(f)
+
+
+def _looks_shifted(f: Feature) -> bool:
+    """Is the change large enough to mention, even if chance could explain it?"""
+    return (f.drift or 0.0) >= MATERIAL or (f.size or 0.0) >= LARGE_CHANGE[f.unit == "share"]
 
 
 def _overall(features: Sequence[Feature], n_a: int, n_b: int) -> Overall:
@@ -632,9 +670,10 @@ def _overall(features: Sequence[Feature], n_a: int, n_b: int) -> Overall:
     by_status: dict[str, list[str]] = {s: [f.key for f in features if f.status == s]
                                        for s in ("drifting", "saturated", "stable", "inconclusive")}
     mean = _round(np.mean(drifts)) if drifts else None
+    unsure = sum(f.status == "inconclusive" and f.drift is not None for f in features)
     if by_status["drifting"] or by_status["saturated"]:
         status: Any = "drifting"
-    elif mean is None or mean >= MATERIAL or min(n_a, n_b) < SMALL_COHORT:
+    elif mean is None or mean >= MATERIAL or min(n_a, n_b) < SMALL_COHORT or unsure > len(by_status["stable"]):
         status = "inconclusive"
     else:
         status = "stable"
@@ -708,9 +747,11 @@ def _number_summary(f: Feature) -> str:
     else:
         metric = next(m for m in METRICS if m.key == f.key)
         text = f"{f.label} {metric.rises if f.change > 0 else metric.falls}: {old} -> {new} ({format_change(f)})"
-    if f.status == "saturated":
-        text += f"; half of the recent videos are at {format_value(f.recent.q1, f.unit)} to " \
-                f"{format_value(f.recent.q3, f.unit)}"
+    middle = f.change if f.unit == "share" or f.relative_change is None else f.relative_change
+    spread = abs(middle) < (f.size or 0.0) / 2  # the median tells less than half of the change
+    if f.status == "saturated" or (spread and f.status != "stable"):
+        was, now = (f"{format_value(q.q1, f.unit)} to {format_value(q.q3, f.unit)}" for q in (f.baseline, f.recent))
+        text += f"; half of the recent videos are at {now} ({was} before)"
     return text
 
 
@@ -742,13 +783,13 @@ def summary_lines(report: DriftReport) -> list[str]:
     lines = [f"overall: {o.status}" + (f", drift {o.drift:.2f}" if o.drift is not None else "") + f" ({counts})"]
     ranked = report.shifts()
     lines += [f"- {f.summary}" for f in ranked if f.status in ("drifting", "saturated")]
-    unsure = [f.summary for f in ranked if f.status == "inconclusive" and (f.drift or 0.0) >= MATERIAL]
+    unsure = [f.summary for f in ranked if f.status == "inconclusive" and _looks_shifted(f)]
     if unsure:
         lines += ["possible shifts, but too few videos to tell them from chance:", *(f"- {s}" for s in unsure)]
     a, b = report.baseline.similarity, report.recent.similarity
     if a is not None and b is not None:
         lines.append(f"similarity between videos: {a:.2f} in the baseline, {b:.2f} in the recent ones "
-                     "(1 = same editing; rising = the format is converging)")
+                     "(1 = same editing)")
     return lines + (candidate_lines(report.candidate, report.recent.n) if report.candidate else [])
 
 

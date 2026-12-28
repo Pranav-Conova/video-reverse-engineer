@@ -682,7 +682,7 @@ def cmd_drift(args: argparse.Namespace, ui: _Ui) -> int:
     report.warnings[:0] = skipped
 
     table = Table(title=f"format drift: {report.baseline.n} baseline vs {report.recent.n} recent video(s)",
-                  box=box.SIMPLE_HEAD, caption="drift: 0 = what chance alone gives, 1 = completely different")
+                  box=box.SIMPLE_HEAD, caption="drift: 0 = what chance alone gives, 1 = the two sets do not overlap")
     for col in ("feature", "baseline", "recent", "change", "drift", "status"):
         table.add_column(col, justify="left" if col in ("feature", "status") else "right")
     styles = {"drifting": "yellow", "saturated": "magenta", "inconclusive": "dim"}

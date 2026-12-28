@@ -44,7 +44,8 @@ ul.lines{margin:0;padding-left:18px}ul.lines li{margin:4px 0;overflow-wrap:anywh
 """
 
 
-_EXPLAIN = ("Drift: 0 is what chance alone gives with this many videos, 1 is completely different. "
+_EXPLAIN = ("Drift: 0 is what chance alone gives with this many videos (or a change too small to notice), 1 means "
+            "that the two sets do not overlap. Stable means that no shift was found: a small set can miss one. "
             "q is the evidence: the expected share of false alarms if everything up to this value is called a shift.")
 
 
@@ -137,9 +138,9 @@ def _tiles(report: DriftReport) -> str:
     tiles = [
         ("Overall drift", number(o.drift), o.status),
         ("Drifting", str(len(o.drifting)), f"of {len(report.features)} features"),
-        ("Saturated", str(len(o.saturated)), "everyone does it the same way"),
+        ("Saturated", str(len(o.saturated)), "nearly everyone does it the same way"),
         ("Similarity between videos", f"{number(report.baseline.similarity)} → {number(report.recent.similarity)}",
-         "rising = the format converges"),
+         "1 = same editing"),
     ]
     if report.candidate is not None:
         tiles.append(("Candidate novelty", number(report.candidate.novelty), report.candidate.verdict))
