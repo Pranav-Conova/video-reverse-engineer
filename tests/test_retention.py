@@ -1,0 +1,252 @@
+"""Tests for joining an audience-retention curve to an edit (editast.retention), on synthetic curves."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import pytest
+
+from editast.ast import (
+    Drop, Edit, Flash, MediaInfo, Music, Section, Shot, TextOverlay, Timeline, Transition, assign_ids, shot_id,
+)
+from editast.cli import main
+from editast.retention import (
+    Curve, RetentionError, RetentionReport, edit_decisions, full_duration, join_retention, read_retention,
+    report_signals, summary_lines,
+)
+
+STUDIO = "Video position (%),Absolute audience retention (%),Compared to other videos (%)"
+
+
+def make_edit(duration: float = 40.0) -> Edit:
+    """Shots of 0-10 (hook), 10-20, 20-20.2 (too short for the curve) and 20.2-40 s."""
+    bounds = [0.0, 10.0, 20.0, 20.2, duration]
+    shots = [Shot(index=i, start=a, end=b) for i, (a, b) in enumerate(zip(bounds, bounds[1:]))]
+    shots[1].effects = [Flash(start=12.0, end=12.2)]
+    whip = Transition(kind="whip", start=9.9, end=10.1, from_shot=shot_id(0), to_shot=shot_id(1))
+    return assign_ids(Edit(
+        media=MediaInfo(source="clip.mp4", duration=duration),
+        music=Music(bpm=120.0, drops=[Drop(time=20.2)]),
+        timeline=Timeline(sections=[
+            Section(role="hook", start=0.0, end=10.0, items=[shots[0], whip]),
+            Section(role="body", start=10.0, end=duration, items=shots[1:]),
+        ]),
+        overlays=[TextOverlay(text="WAIT for   it, it is worth it", start=30.0, end=32.0)],
+    ))
+
+
+def decay(events: Optional[dict[int, float]] = None, noise: float = 0.001, seed: int = 0) -> np.ndarray:
+    """Retention in % at 0..99 % of the video: a steep start, a steady loss, and extra loss at some steps."""
+    rate = 0.005 + 0.05 * np.exp(-np.arange(100) / 6.0) + noise * np.random.default_rng(seed).normal(size=100)
+    for step, extra in (events or {}).items():
+        rate[step] += extra
+    return 100.0 * np.exp(-np.cumsum(rate) + rate[0])
+
+
+def studio(values: np.ndarray, header: str = STUDIO, decimals: int = 2) -> str:
+    return header + "\n" + "".join(f"{i},{v:.{decimals}f},1.5\n" for i, v in enumerate(values))
+
+
+def write(path: Path, text: str, encoding: str = "utf-8") -> Path:
+    path.write_text(text, encoding=encoding)
+    return path
+
+
+# --------------------------------------------------------------------------- reading
+
+
+def test_studio_export_has_one_value_per_percent_of_the_video(tmp_path):
+    values = decay()
+    for encoding in ("utf-8", "utf-8-sig", "utf-16"):
+        curve = read_retention(write(tmp_path / "Organic.csv", studio(values), encoding), 40.0)
+        assert curve.source == "Organic.csv" and curve.warnings == ()
+        assert curve.values == pytest.approx(values / 100, abs=1e-4)
+        assert curve.times[:2] == pytest.approx([0.2, 0.6]) and curve.times[-1] == pytest.approx(39.8)
+    assert curve.step == pytest.approx(0.4)
+
+
+def test_zip_export_prefers_all_viewers_and_skips_the_activity_counts(tmp_path):
+    activity = "Video position (%),Started watching,Stopped watching,Number of times each moment was seen\n" \
+        + "".join(f"{i},{'' if i > 97 else 900 - i},{i},{1000 - i}\n" for i in range(100))
+    path = tmp_path / "Audience retention.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("Detailed activity.csv", activity)
+        archive.writestr("Organic.csv", studio(decay(seed=1)))
+        archive.writestr("All.csv", studio(decay(seed=2)))
+    curve = read_retention(path, 40.0)
+    assert curve.source == "Audience retention.zip/All.csv"
+    assert curve.values == pytest.approx(decay(seed=2) / 100, abs=1e-4)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("Detailed activity.csv", activity)
+    with pytest.raises(RetentionError, match="no .csv file with an audience retention column"):
+        read_retention(path, 40.0)
+    with pytest.raises(RetentionError, match="expected the columns .* found Video position .*, Started watching"):
+        read_retention(write(tmp_path / "Detailed activity.csv", activity), 40.0)
+
+
+def test_analytics_api_ratios_are_the_ends_of_their_steps(tmp_path):
+    ratios, values = np.arange(1, 101) / 100, decay() / 100
+    rows = [[r, float(v)] for r, v in zip(ratios, values)]
+    names = ["elapsedVideoTimeRatio", "audienceWatchRatio"]
+    api = {"kind": "youtubeAnalytics#resultTable", "columnHeaders": [{"name": n} for n in names], "rows": rows}
+    text = ",".join(names) + "\n" + "".join(f"{r},{v}\n" for r, v in rows)
+    for path in (write(tmp_path / "a.json", json.dumps(api)), write(tmp_path / "a.csv", text)):
+        curve = read_retention(path, 40.0)
+        assert curve.times[[0, -1]] == pytest.approx([0.2, 39.8]) and curve.values == pytest.approx(values)
+    with pytest.raises(RetentionError, match="not a YouTube Analytics API response"):
+        read_retention(write(tmp_path / "b.json", '{"rows": 3}'), 40.0)
+
+
+def test_own_csv_in_seconds_with_gaps(tmp_path):
+    keep = [t for t in range(41) if t not in (7, 8, 9)]
+    path = write(tmp_path / "mine.csv", "time;retention\n" + "".join(f"{t};{100 - 2 * t},0 %\n" for t in keep))
+    curve = read_retention(path, 40.0)
+    assert len(curve.times) == len(keep) and curve.times[[0, -1]] == pytest.approx([0.0, 40.0])
+    assert curve.at(8.0) == pytest.approx(0.84) and curve.at(40.0) == pytest.approx(0.2)
+    assert "the curve runs to 40.0 s but the video is 20.0 s long" in read_retention(path, 20.0).warnings
+
+
+def test_header_in_another_language_is_read_by_position(tmp_path):
+    header = "Videoposition (%),Absolute Zuschauerbindung (%),Im Vergleich (%)"
+    curve = read_retention(write(tmp_path / "Alle.csv", studio(decay(), header)), 40.0)
+    assert curve.values == pytest.approx(decay() / 100, abs=1e-4)
+    assert "unknown column names" in curve.warnings[0] and "Absolute Zuschauerbindung" in curve.warnings[0]
+
+
+@pytest.mark.parametrize("text, message", [
+    ("", "the file is empty"),
+    ("a,b\n1,2\n", "expected the columns"),
+    ("time,retention\n" + "0,100\n" * 30, "only 1 points"),
+    ("time,retention\n" + "".join(f"{i},n/a\n" for i in range(30)), "only 0 points"),
+    ("time,retention\n" + "".join(f"{i},{-i}\n" for i in range(30)), "not percentages"),
+])
+def test_files_without_a_curve_are_errors(tmp_path, text, message):
+    with pytest.raises(RetentionError, match=message):
+        read_retention(write(tmp_path / "bad.csv", text), 40.0)
+
+
+@pytest.mark.parametrize("views, decimals, expected", [(38, 2, 38), (412, 2, 412), (1999, 2, 1999), (31, 1, 31),
+                                                       (20000, 2, None), (412, 7, None)])
+def test_number_of_views_follows_from_the_rounding(tmp_path, views, decimals, expected):
+    viewers = np.sort(np.random.default_rng(views).integers(views // 10, views + 1, 100))[::-1]
+    path = write(tmp_path / "All.csv", studio(100.0 * viewers / views, decimals=decimals))
+    assert read_retention(path, 40.0).views == expected
+
+
+# --------------------------------------------------------------------------- joining
+
+
+def curve_of(values: np.ndarray, duration: float = 40.0, views: Optional[int] = None) -> Curve:
+    return Curve((np.arange(100) + 0.5) / 100 * duration, values / 100, "All.csv", views)
+
+
+def test_a_steady_loss_has_no_moments_even_with_a_steep_start():
+    for seed in range(5):
+        report = join_retention(make_edit(), curve_of(decay(seed=seed)))
+        assert report.moments == []
+    assert report.opening_viewers == pytest.approx(0.79, abs=0.02) and report.opening == 3.0
+    assert "no moment stands out" in summary_lines(report)[-1]
+
+
+def test_drop_off_names_the_shot_and_what_the_edit_just_did():
+    # Steps run between the middles of the percentages: step 25 -> 26 is 10.2 -> 10.6 s, 75 -> 76 is 30.2 -> 30.6 s.
+    report = join_retention(make_edit(), curve_of(decay({26: 0.08, 48: 0.05, 76: -0.06})), "clip")
+    first, peak, still = report.moments  # strongest first
+    assert (first.kind, first.start, first.end) == ("drop-off", 10.2, 10.6)
+    assert first.change == pytest.approx(-0.081, abs=0.005) and first.expected == pytest.approx(-0.005, abs=0.002)
+    assert (first.section, first.shot, first.shot_age) == ("body", "s2", pytest.approx(0.2))
+    assert [d.what for d in first.decisions] == ["whip transition", "body section starts"]
+    assert (peak.kind, peak.start) == ("peak", 30.2) and peak.change > 0
+    assert [(d.what, d.time) for d in peak.decisions] == [('text "WAIT for it, it is wo..."', 30.0)]
+    assert (still.kind, still.start, still.decisions) == ("drop-off", 19.0, [])
+    assert still.still_for == pytest.approx(7.0)  # nothing since the flash at 12 s
+    text = "\n".join(summary_lines(report))
+    assert "10.20-10.60 s, body: viewers leave, -8." in text and "10.00 s: whip transition + body section starts" in text
+    assert "nothing had changed for 7.0 s" in text and "viewers stay or come back, +" in text
+
+
+def test_neighbouring_steps_are_one_moment():
+    (moment,) = join_retention(make_edit(), curve_of(decay({40: 0.05, 41: 0.06, 42: 0.04}))).moments
+    assert (moment.start, moment.end) == (15.8, 17.0) and moment.change == pytest.approx(-0.15, abs=0.01)
+
+
+def test_few_views_need_a_larger_drop():
+    values = decay({50: 0.06})
+    assert len(join_retention(make_edit(), curve_of(values)).moments) == 1
+    report = join_retention(make_edit(), curve_of(values, views=60))
+    assert report.moments == [] and report.views == 60
+    assert "made of only 60 views, so one person leaving moves it by 1.7%" in report.warnings[0]
+
+
+def test_sections_and_shots_say_how_many_viewers_they_kept():
+    report = join_retention(make_edit(), curve_of(decay(noise=0.0)))
+    hook, body = report.sections
+    assert (hook.role, hook.start, hook.end) == ("hook", 0.0, 10.0) and hook.viewers_start == 1.0
+    assert hook.viewers_end == body.viewers_start and hook.change == pytest.approx(hook.viewers_end - 1.0, abs=1e-4)
+    assert [s.id for s in report.shots] == ["s1", "s2", "s4"]  # s3 is shorter than a step of the curve
+    assert RetentionReport.model_validate_json(report.model_dump_json()) == report
+
+
+def test_curve_beyond_the_edit_is_not_blamed_on_it():
+    """An edit of the first 40 s of an 80 s video: the dip at 60 s is out of its sight."""
+    edit = make_edit()
+    report = join_retention(edit, curve_of(decay({75: 0.08, 26: 0.08}), duration=80.0))
+    assert [m.start for m in report.moments] == [pytest.approx(20.4)]
+    values, step = report_signals(curve_of(decay(), 80.0), report.duration)["viewers"]
+    assert (len(values) - 1) * step == pytest.approx(40.0, abs=step)
+
+
+def test_length_of_a_partly_analysed_video_is_unknown():
+    edit = make_edit()
+    edit.provenance = {"config": {"max_duration": 300.0}}
+    assert full_duration(edit) == 40.0
+    edit.provenance = {"config": {"max_duration": 40.0}}
+    with pytest.raises(RetentionError, match="stopped after 40 s"):
+        full_duration(edit)
+    with pytest.raises(RetentionError, match="no shots"):
+        join_retention(Edit(), curve_of(decay()))
+
+
+def test_decisions_are_everything_the_edit_does_in_order():
+    assert [(d.time, d.what) for d in edit_decisions(make_edit())] == [
+        (10.0, "whip transition"), (10.0, "body section starts"), (12.0, "flash"), (20.0, "cut"), (20.2, "cut"),
+        (20.2, "music drop"), (30.0, 'text "WAIT for it, it is wo..."')]
+    ids = {d.what: d.id for d in edit_decisions(make_edit())}
+    edit = make_edit()
+    assert edit.find(ids["whip transition"]).kind == "whip" and edit.find(ids["flash"]).type == "flash"
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def test_cli_retention(tmp_path, capsys):
+    edit = make_edit().save(tmp_path / "clip.edit.json")
+    curve = write(tmp_path / "Organic.csv", studio(decay({26: 0.08})))
+    out = tmp_path / "out"
+    assert main(["retention", str(edit), str(curve), "-o", str(out)]) == 0
+    captured = capsys.readouterr()
+    assert "10.20-10.60 s, body: viewers leave" in captured.out and "hook" in captured.out and not captured.err
+    report = RetentionReport.model_validate_json((out / "clip.retention.json").read_text(encoding="utf-8"))
+    assert report.video == "clip" and report.curve == "Organic.csv" and len(report.moments) == 1
+    page = (out / "clip.retention.html").read_text(encoding="utf-8")
+    assert ">viewers<" in page and ">leaving<" in page
+
+    assert main(["retention", str(edit), str(curve), "--duration", "80", "-o", str(out)]) == 0
+    assert "20.40-21.20 s, body: viewers leave" in capsys.readouterr().out
+
+
+def test_cli_retention_errors(tmp_path, capsys):
+    edit = make_edit()
+    edit.provenance = {"config": {"max_duration": 40.0}}
+    path = edit.save(tmp_path / "clip.edit.json")
+    curve = write(tmp_path / "All.csv", studio(decay()))
+    for args, message in (([str(path), str(curve)], "give it with --duration"),
+                          ([str(path), str(tmp_path / "no.csv"), "--duration", "40"], "cannot read"),
+                          ([str(tmp_path / "no.edit.json"), str(curve)], "no such file")):
+        assert main(["retention", *args, "-o", str(tmp_path / "out")]) == 1
+        assert message in capsys.readouterr().err.replace("\n", " ")
+    assert not (tmp_path / "out").exists()

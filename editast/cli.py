@@ -12,6 +12,7 @@ Commands
 ``schema``              JSON schema of the Edit AST.
 ``fetch URL``           download a video with yt-dlp.
 ``batch INPUTS...``     analyse many videos and summarise what their edits have in common.
+``retention FILE CSV``  which edit decision sits where viewers leave (YouTube retention export).
 ``export FILE``         write an edit as a timeline for editing apps (FCPXML or CMX 3600 EDL).
 
 Optional parts (EditScript, reports, renderer, benchmark, analyzers) are
@@ -562,6 +563,39 @@ def cmd_compare(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def cmd_retention(args: argparse.Namespace, ui: _Ui) -> int:
+    retention = _require("editast.retention", "the retention analysis")
+    edit = _load_edit(args.file)
+    name = _stem(Path(args.file))
+    try:
+        curve = retention.read_retention(args.curve, args.duration or retention.full_duration(edit))
+        report = retention.join_retention(edit, curve, name)
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    table = Table(title=f"{name}: {report.duration:.1f} s, seen in steps of {report.step:.2f} s",
+                  box=box.SIMPLE_HEAD)
+    for col in ("section", "from", "to", "viewers", "change"):
+        table.add_column(col, justify="left" if col == "section" else "right")
+    for s in report.sections:
+        table.add_row(s.role, f"{s.start:.1f} s", f"{s.end:.1f} s", f"{s.viewers_start:.0%} -> {s.viewers_end:.0%}",
+                      f"{100 * s.change:+.0f}%")
+    ui.out.print(table)
+    for line in retention.summary_lines(report):
+        ui.out.print(Text(line), soft_wrap=True)
+    for warning in report.warnings:
+        ui.warn(warning)
+    out = Path(args.output) if args.output else Path("out") / "retention"
+    ui.out.print(Text(f"wrote {_write_json(out / f'{name}.retention.json', report.model_dump(mode='json'))}"))
+    try:
+        html = _require("editast.report.html", "the HTML report")
+        page = html.write_report(edit, out / f"{name}.retention.html",
+                                 signals=retention.report_signals(curve, report.duration))
+        ui.out.print(Text(f"wrote {page}"))
+    except Exception as exc:
+        ui.warn(f"skipped {name}.retention.html: {_reason(exc)}")
+    return 0
+
+
 def cmd_schema(args: argparse.Namespace, ui: _Ui) -> int:
     text = json.dumps(Edit.json_schema(), indent=2)
     if args.output:
@@ -729,6 +763,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--clip", action="append", metavar="GROUP=PATH",
                    help="use PATH instead of the placeholder for source group GROUP (repeatable)")
     p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("retention", help="find the edit decisions where viewers leave, from a retention export")
+    p.add_argument("file", metavar="FILE", help=".edit.json or .edit file of the video")
+    p.add_argument("curve", metavar="CURVE",
+                   help="its audience retention: YouTube Studio's .zip or .csv export, an Analytics API result "
+                        "(.json / .csv), or a .csv with the columns time (seconds) and retention")
+    p.add_argument("--duration", type=_positive_float, metavar="S",
+                   help="length of the whole video, if the edit covers only its start")
+    p.add_argument("-o", "--output", metavar="OUT_DIR", help="output folder (default ./out/retention)")
+    p.set_defaults(func=cmd_retention)
 
     p = sub.add_parser("schema", help="print the Edit JSON schema")
     p.add_argument("-o", "--output", metavar="FILE")
