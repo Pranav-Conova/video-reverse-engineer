@@ -516,6 +516,8 @@ def _parse_clip_options(values: Optional[list[str]]) -> dict[str, Path]:
         group = group.strip()
         if not group or not path:
             raise CliError(f"--clip expects GROUP=PATH, got {value!r}")
+        if group in clips:
+            raise CliError(f"--clip gives source group {group} more than once")
         clips[group] = Path(path)
     return clips
 
@@ -535,10 +537,14 @@ def cmd_export(args: argparse.Namespace, ui: _Ui) -> int:
         raise CliError(str(exc)) from exc
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8")
-    groups = sorted({s.source_group or exporter.PLACEHOLDER_GROUP for s in edit.shots()})
     ui.out.print(Text(f"wrote {out}"))
-    ui.info(f"relink the placeholder clips to your footage: "
-            f"{', '.join(g + exporter.PLACEHOLDER_EXT for g in groups)}")
+    for group, path in clips.items():
+        if not path.expanduser().is_file():
+            ui.warn(f"--clip {group}: {path} does not exist, so the clip will be offline")
+    groups = sorted({exporter._group(s) for s in edit.shots()} - set(clips))
+    if groups:
+        ui.info(f"relink the placeholder clips to your footage: "
+                f"{', '.join(g + exporter.PLACEHOLDER_EXT for g in groups)}")
     return 0
 
 

@@ -267,3 +267,25 @@ def test_cli_export_clip_option(tmp_path, capsys):
     assert "unknown source group Z" in capsys.readouterr().err
     assert main(["export", str(src), "--clip", "A"]) == 1
     assert "GROUP=PATH" in capsys.readouterr().err
+
+
+def test_cli_export_clip_messages(tmp_path, capsys):
+    src = tmp_path / "clip.edit.json"
+    _edit().save(src)
+    a, b = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    a.touch()
+    b.touch()
+
+    assert main(["export", str(src), "--clip", f"A={a}"]) == 0
+    err = capsys.readouterr().err
+    assert "B.mov" in err and "A.mov" not in err
+    assert "warning" not in err
+
+    assert main(["export", str(src), "--clip", f"A={a}", "--clip", f"B={b}"]) == 0
+    assert "relink" not in capsys.readouterr().err
+
+    assert main(["export", str(src), "--clip", "A=missing.mp4"]) == 0
+    assert "missing.mp4 does not exist" in " ".join(capsys.readouterr().err.split())
+
+    assert main(["export", str(src), "--clip", f"A={a}", "--clip", f"A={b}"]) == 1
+    assert "more than once" in capsys.readouterr().err
