@@ -201,6 +201,41 @@ def test_a_kind_that_was_always_everywhere_is_not_saturating():
     assert f.status == "stable" and f.saturated_kinds == [] and f.summary == "transition mix: no change"
 
 
+def test_a_habit_that_is_gone_is_drift_and_not_a_lack_of_videos():
+    old, new = cohort("old", 10, seed=1), cohort("new", 10, seed=2)
+    for _, edit in new:
+        edit.music.drops = []
+    report = compare_cohorts(old, new)
+    f = by_key(report)
+    assert f["patterns"].status == "drifting" and report.overall.status == "drifting"
+    assert f["patterns"].summary == "0% of the recent videos have a drop (100% before)"
+    assert f["drop_position"].status == "inconclusive"
+    assert report.warnings == ["not compared, because only one side has them (10 of 10 baseline and 0 of 10 recent "
+                               "videos): drop position, cut rate before drop, cut rate after drop, "
+                               "speed-up at the drop"]
+    assert "0% of the recent videos have a drop (100% before)" in drift_html(report)
+
+
+def test_a_technique_used_once_per_video_is_seen():
+    """One flash in 40 cuts, in 3 of 12 videos and then in all of them: 2% of the cuts, 75% of the videos."""
+    def videos(prefix, flashing):
+        return [(f"{prefix}{i}", make_edit(f"{prefix}{i}", [1.0 + 0.01 * i] * 41,
+                                           (("flash",) if i < flashing else ("cut",)) + ("cut",) * 39))
+                for i in range(12)]
+
+    report = compare_cohorts(videos("a", 3), videos("b", 12))
+    f = by_key(report)["transitions"]
+    assert (f.status, f.basis, f.saturated_kinds) == ("saturated", "videos", ["flash"]) and f.distance == 0.75
+    assert f.summary == "flash transitions in 25% -> 100% of the videos"
+    assert drift.moved(f) == ("videos with flash transitions", "25%", "100%") and drift.format_change(f) == "+75 pts"
+    assert "transition mix, share of videos" in drift_html(report)
+    names = [s.name for s in f.shares]
+    rows = np.array([[edit_features(e).mixes["transitions"].get(k, 0.0) for k in names]
+                     for _, e in (*videos("a", 3), *videos("b", 12))])
+    once = drift._test(drift._usage_distance((rows > 0).astype(float)), 12, 12).p_value
+    assert f.p_value == pytest.approx(2 * once, abs=1e-4)  # it was looked at in two ways
+
+
 # --------------------------------------------------------------------------- small, empty and patchy input
 
 

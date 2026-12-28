@@ -13,14 +13,17 @@ ASTs: nothing is trained and no video is decoded.
   drop, no music) is left out, not counted as zero. The *drop* is the first
   music drop, else the start of the first ``drop`` section, that has at least
   :data:`MIN_LEAD` seconds of video on both sides.
-* Mixes: the kinds of transition and of effect, as shares of each video's own
-  transitions and effects, averaged over the cohort.
-* Patterns: the share of videos in which each inferred rule was found.
+* Mixes: the kinds of transition and of effect, looked at in two ways: as shares
+  of each video's own transitions and effects, averaged over the cohort, and as
+  the share of videos that use a kind at all.
+* Patterns: the share of videos in which each inferred rule was found, or that
+  have music or a drop at all (:data:`HABITS`).
 
 **Distance**, 0 (same) to 1 (nothing in common): the Kolmogorov-Smirnov distance
-for numbers, the Jensen-Shannon distance (base 2) for mixes, and the largest
-change in a rule's share of videos for patterns. Unlike PSI or KL divergence,
-Jensen-Shannon needs no smoothing for a kind that is missing on one side.
+for numbers, the Jensen-Shannon distance (base 2) for the shares of a mix, and the
+largest change in a share of videos for its users and for patterns. The clearer of
+the two looks at a mix counts, with its p-value doubled. Unlike PSI or KL
+divergence, Jensen-Shannon needs no smoothing for a kind missing on one side.
 
 **Drift.** Two small cohorts drawn from the *same* videos are already some distance
 apart. So the videos are split at random into two groups of the same sizes, many
@@ -87,6 +90,7 @@ RISE = 0.2  # ... when it rose by at least this much
 SPREAD_P = 0.05  # evidence needed to call a change convergence
 LOOKALIKE = 0.8  # similarity of two takes on one edit; unrelated edits of a niche are near 0.6
 NEIGHBOURS = 3  # recent videos a candidate is compared with
+HABITS = {"has_music": "have music with a beat", "has_drop": "have a drop"}  # counted next to the inferred patterns
 _NONE = "none"  # the mix of a video without any transition / effect
 _EPS = 1e-9
 
@@ -133,6 +137,9 @@ class Feature(_Model):
     drift: Optional[float] = Field(description="0 = chance level, 1 = complete separation; "
                                                "null when too few videos have the feature")
     distance: Optional[float] = Field(description="raw distance between the cohorts, 0..1")
+    basis: Optional[Literal["share", "videos"]] = Field(
+        default=None, description="mixes: which look was clearer and gave the drift, distance and p_value: the `share` "
+                                  "of a video's transitions / effects, or the `videos` that use a kind")
     p_value: Optional[float]
     q_value: Optional[float] = Field(description="p_value corrected for the number of features tested")
     n_baseline: int = Field(description="baseline videos that have the feature")
@@ -252,9 +259,10 @@ class EditFeatures:
     metrics: dict[str, Optional[float]]
     mixes: dict[str, dict[str, float]]  # "transitions" / "effects" -> kind -> share of the video's own
     patterns: set[str] = field(default_factory=set)  # keys as in `batch`, e.g. cut_every_n_beats[n=1]
+    habits: set[str] = field(default_factory=set)  # which of HABITS it has
 
     def kinds(self, feature: str) -> set[str]:
-        return self.patterns if feature == "patterns" else set(self.mixes[feature]) - {_NONE}
+        return self.patterns | self.habits if feature == "patterns" else set(self.mixes[feature]) - {_NONE}
 
 
 def edit_features(edit: Edit) -> EditFeatures:
@@ -279,10 +287,12 @@ def edit_features(edit: Edit) -> EditFeatures:
             "drop_acceleration": ((after + 0.5) / rest) / ((before + 0.5) / drop),
         }
     kinds = [kind for _, kind, _ in boundaries(edit)]
+    has = {"has_music": edit.music is not None and edit.music.bpm is not None, "has_drop": drop is not None}
     return EditFeatures(
         metrics={metric.key: metrics.get(metric.key) for metric in METRICS},
         mixes={"transitions": _mix({k: kinds.count(k) for k in kinds}), "effects": _mix(m.effect_counts)},
         patterns={pattern_key(p.rule, p.params) for p in edit.patterns},
+        habits={habit for habit in HABITS if has[habit]},
     )
 
 
@@ -445,11 +455,17 @@ def compare_cohorts(baseline: Sequence[NamedEdit], recent: Sequence[NamedEdit],
     features += [_mix_feature(key, label, fa, fb) for key, label in MIXES.items()]
     features.append(_pattern_feature(fa, fb))
     _set_statuses(features)
+    gone: dict[str, list[str]] = {}  # numbers that one side does not have at all
     for f in features:
         known = f.n_baseline, f.n_recent
         if min(known) < SMALL_COHORT <= min(len(base), len(new)) and any(known):
-            warnings.append(f"{f.label}: only {f.n_baseline} of {len(base)} baseline and {f.n_recent} of {len(new)} "
-                            "recent videos have it")
+            have = f"{f.n_baseline} of {len(base)} baseline and {f.n_recent} of {len(new)} recent videos"
+            if min(known):
+                warnings.append(f"{f.label}: only {have} have it")
+            else:
+                gone.setdefault(have, []).append(f.label)
+    warnings += [f"not compared, because only one side has them ({have}): {', '.join(labels)}"
+                 for have, labels in gone.items()]
 
     similar_a, similar_b = _pairwise(base), _pairwise(new)
     return DriftReport(
@@ -556,15 +572,20 @@ def _mix_feature(key: str, label: str, fa: Sequence[EditFeatures], fb: Sequence[
     names = sorted({k for f in (*fa, *fb) for k in f.mixes[key]})
     rows = np.array([[f.mixes[key].get(k, 0.0) for k in names] for f in (*fa, *fb)])
     shares = _shares(names, rows, rows > 0, len(fa))
-    test = _test(_mix_distance(rows), len(fa), len(fb))
+    looks = {"share": _test(_mix_distance(rows), len(fa), len(fb)),
+             "videos": _test(_usage_distance((rows > 0).astype(float)), len(fa), len(fb))}
+    # The clearer look: one that matters before one that does not, then the lower p-value.
+    basis, test = min(looks.items(), key=lambda look: (look[1].distance < MATERIAL, look[1].p_value) if look[1] else ())
+    if test:
+        test.p_value = min(1.0, 2.0 * test.p_value)  # two looks, two chances of a false alarm
     full = [s.name for s in shares if _saturating(s, len(fa), len(fb))]
-    return _feature(key, label, "mix", "share", len(fa), len(fb), test, converged=bool(full), shares=shares,
-                    saturated_kinds=full)
+    return _feature(key, label, "mix", "share", len(fa), len(fb), test, converged=bool(full), basis=basis,
+                    shares=shares, saturated_kinds=full)
 
 
 def _pattern_feature(fa: Sequence[EditFeatures], fb: Sequence[EditFeatures]) -> Feature:
-    names = sorted(set().union(*(f.patterns for f in (*fa, *fb))))
-    used = np.array([[k in f.patterns for k in names] or [False] for f in (*fa, *fb)], float)
+    names = sorted(set().union(*(f.kinds("patterns") for f in (*fa, *fb))))
+    used = np.array([[k in f.kinds("patterns") for k in names] or [False] for f in (*fa, *fb)], float)
     shares = _shares(names, used, used > 0, len(fa))
     test = _test(_usage_distance(used), len(fa), len(fb))
     full = [s.name for s in shares if _saturating(s, len(fa), len(fb))]
@@ -633,8 +654,7 @@ def format_value(value: float, unit: str) -> str:
 def format_change(feature: Feature) -> str:
     """The change of a number's median, or of the kind that moved most: ``-52%`` or ``+24 pts``."""
     if feature.kind != "number":
-        top = next((s for s in feature.shares if s.name in feature.saturated_kinds), None)
-        return _points((top or feature.shares[0]).change) if feature.shares else "-"
+        return next((_points(new - old) for _, old, new in kinds_moved(feature)), "-")
     if feature.change is None:
         return "-"
     if feature.unit == "share":
@@ -652,17 +672,31 @@ def _summary(f: Feature) -> str:
     """The feature's change in one line."""
     if f.kind == "number":
         return _number_summary(f)
-    full = [s for s in f.shares if s.name in f.saturated_kinds]
-    moved = [s for s in f.shares if abs(s.change) >= 0.01]
+    moved = [kind for kind in kinds_moved(f) if abs(kind[2] - kind[1]) >= 0.01]
     if not moved:
         return f"{f.label}: no change" if f.shares else f"{f.label}: none found"
     if f.kind == "patterns":
-        return "; ".join(f"{s.recent:.0%} of the recent videos {pattern_phrase(s.name)} ({s.baseline:.0%} before)"
-                         for s in full or moved[:1])
-    text = f"{f.key}: " + ", ".join(f"{kind_label(s.name)} {_points(s.change)} ({s.baseline:.0%} -> {s.recent:.0%})"
-                                    for s in moved[:3])
+        return "; ".join(f"{new:.0%} of the recent videos {HABITS.get(name) or pattern_phrase(name)} ({old:.0%} before)"
+                         for name, old, new in moved[:max(1, len(f.saturated_kinds))])
+    if f.basis == "videos":
+        return ", ".join(f"{_kind_phrase(name, f.key)} in {old:.0%} -> {new:.0%} of the videos"
+                         for name, old, new in moved[:3])
+    text = f"{f.key}: " + ", ".join(f"{kind_label(name)} {_points(new - old)} ({old:.0%} -> {new:.0%})"
+                                    for name, old, new in moved[:3])
     return text + "".join(f"; {kind_label(s.name)} now in {s.recent_videos:.0%} of the videos "
-                          f"({s.baseline_videos:.0%} before)" for s in full)
+                          f"({s.baseline_videos:.0%} before)" for s in f.shares if s.name in f.saturated_kinds)
+
+
+def kinds_moved(f: Feature) -> list[tuple[str, float, float]]:
+    """``(kind, baseline, recent)`` in the terms the feature was judged by: saturated kinds, then the largest change."""
+    kinds = [(s.name, s.baseline_videos, s.recent_videos) if f.basis == "videos" else (s.name, s.baseline, s.recent)
+             for s in f.shares]
+    return sorted(kinds, key=lambda k: (k[0] not in f.saturated_kinds, -abs(k[2] - k[1])))
+
+
+def _kind_phrase(name: str, feature: str) -> str:
+    """``"flash", "transitions" -> "flash transitions"``."""
+    return f"no {feature}" if name == _NONE else f"{kind_label(name)} {feature}"
 
 
 def _number_summary(f: Feature) -> str:
@@ -692,9 +726,12 @@ def moved(feature: Feature) -> tuple[str, str, str]:
                                  for q in (feature.baseline, feature.recent)))
     if not feature.shares:
         return feature.label, "-", "-"
-    top = next((s for s in feature.shares if s.name in feature.saturated_kinds), feature.shares[0])
-    name = top.name if feature.kind == "patterns" else kind_label(top.name)
-    return f"{feature.key}: {name}", f"{top.baseline:.0%}", f"{top.recent:.0%}"
+    name, old, new = kinds_moved(feature)[0]
+    if feature.basis == "videos":
+        text = f"videos with {_kind_phrase(name, feature.key)}"
+    else:
+        text = f"{feature.key}: {name if feature.kind == 'patterns' else kind_label(name)}"
+    return text, f"{old:.0%}", f"{new:.0%}"
 
 
 def summary_lines(report: DriftReport) -> list[str]:
@@ -728,7 +765,7 @@ def candidate_lines(c: Candidate, n_recent: int) -> list[str]:
                for x in c.numbers if x.unusual]
     rare = [f"{_use(k)} ({k.recent_videos:.0%})" for k in c.kinds if k.recent_videos <= 0.1]
     common = [f"{_use(k)} ({k.recent_videos:.0%})" for k in reversed(c.kinds)
-              if k.recent_videos >= UNIVERSAL and k.name != "cut"]
+              if k.recent_videos >= UNIVERSAL and k.name not in ("cut", *HABITS)]
     for text, items in (("unusual here", unusual), ("in few or no recent videos", rare),
                         ("already in most recent videos", common)):
         if items:

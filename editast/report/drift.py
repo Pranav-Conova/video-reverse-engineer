@@ -3,7 +3,8 @@
 Every number is drawn as one dot per video, baseline above recent on one scale,
 with the middle half of the videos shaded and the median marked, so that a shift
 can be judged by eye next to its statistics. Mixes and patterns are drawn as one
-line per kind from its old share to its new one. Style and tooltips come from the
+line per kind from its old share to its new one, of the cuts or effects or of the
+videos, whichever moved more clearly. Style and tooltips come from the
 edit report (:mod:`editast.report.html`).
 """
 
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Optional
 
 from editast.drift import (
-    DriftReport, Feature, candidate_lines, format_change, format_value, kind_label,
+    DriftReport, Feature, candidate_lines, format_change, format_value, kind_label, kinds_moved,
 )
 from editast.report.html import _CSS, _JS, _e, _f, _tip
 
@@ -84,7 +85,8 @@ def _strip(f: Feature, report: DriftReport) -> str:
 
 def _shares(f: Feature) -> str:
     """One line per kind, from its share in the baseline to its share in the recent videos."""
-    kinds = f.shares[:MAX_KINDS]
+    kinds = kinds_moved(f)[:MAX_KINDS]
+    details = {s.name: s for s in f.shares}
     if not kinds:
         return '<p class="empty">None found.</p>'
     left, width = 190, WIDTH - 190 - 92
@@ -93,24 +95,25 @@ def _shares(f: Feature) -> str:
         return left + width * share
 
     out = []
-    for i, s in enumerate(kinds):
-        y = 12 + 22 * i
-        name = s.name.replace("_", " ") if f.kind == "patterns" else kind_label(s.name)
-        tip = [name, f"{s.baseline:.1%} → {s.recent:.1%}"]
+    for i, (kind, old, new) in enumerate(kinds):
+        y, s = 12 + 22 * i, details[kind]
+        name = kind.replace("_", " ") if f.kind == "patterns" else kind_label(kind)
+        tip = [name, f"used in {s.baseline_videos:.0%} → {s.recent_videos:.0%} of the videos"]
         if f.kind == "mix":
-            tip.append(f"used in {s.baseline_videos:.0%} → {s.recent_videos:.0%} of the videos")
+            tip.append(f"{s.baseline:.1%} → {s.recent:.1%} of the {f.key} of a video")
         out.append(f'<g data-tip="{_tip(tip)}"><rect class="hit" x="0" y="{y - 11}" width="{WIDTH}" height="22"/>'
                    f'<text class="lbl" x="0" y="{y + 4}">{_e(name)}</text>'
                    f'<line class="rail" x1="{left}" x2="{left + width}" y1="{y}" y2="{y}"/>'
-                   f'<line class="link" x1="{_f(x(s.baseline))}" x2="{_f(x(s.recent))}" y1="{y}" y2="{y}"/>'
-                   f'<circle class="dot old" cx="{_f(x(s.baseline))}" cy="{y}" r="5"/>'
-                   f'<circle class="dot new" cx="{_f(x(s.recent))}" cy="{y}" r="5"/>'
-                   f'<text class="lbl" x="{WIDTH}" y="{y + 4}" text-anchor="end">{s.baseline:.0%} → {s.recent:.0%}'
+                   f'<line class="link" x1="{_f(x(old))}" x2="{_f(x(new))}" y1="{y}" y2="{y}"/>'
+                   f'<circle class="dot old" cx="{_f(x(old))}" cy="{y}" r="5"/>'
+                   f'<circle class="dot new" cx="{_f(x(new))}" cy="{y}" r="5"/>'
+                   f'<text class="lbl" x="{WIDTH}" y="{y + 4}" text-anchor="end">{old:.0%} → {new:.0%}'
                    '</text></g>')
     y = 12 + 22 * len(kinds)
     out.append(f'<text class="axis" x="{left}" y="{y + 4}">0%</text>'
                f'<text class="axis" x="{left + width}" y="{y + 4}" text-anchor="end">100%</text>')
-    label = f"{f.label}: share of each kind, baseline and recent"
+    of = "a video's " + f.key if f.basis == "share" else "the videos"
+    label = f"{f.label}: share of {of} for each kind, baseline and recent"
     return f'<svg viewBox="0 0 {WIDTH} {y + 8}" role="img" aria-label="{_e(label)}">{"".join(out)}</svg>'
 
 
@@ -119,7 +122,8 @@ def _feature(f: Feature, report: DriftReport) -> str:
                 f"q = {f.q_value:.3f}" if f.q_value is not None else ""]
     plot = _strip(f, report) if f.kind == "number" else _shares(f)
     counts = f"{f.n_baseline} and {f.n_recent} videos"
-    return (f'<div class="ft"><div><h3>{_e(f.label)}</h3><span class="chip {f.status}">{f.status}</span></div>{plot}'
+    title = f"{f.label}, share of videos" if f.basis == "videos" else f.label
+    return (f'<div class="ft"><div><h3>{_e(title)}</h3><span class="chip {f.status}">{f.status}</span></div>{plot}'
             f'<div class="num" data-tip="{_tip([f.summary, counts])}"><b>{_e(format_change(f))}</b>'
             f'{"<br>".join(e for e in evidence if e)}</div></div>')
 
