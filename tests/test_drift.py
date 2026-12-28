@@ -294,7 +294,8 @@ def test_candidate_with_another_grammar_is_novel():
     assert next(x for x in c.numbers if x.key == "median_shot").unusual
     assert ("transitions", "spin", 0.0) in [(k.feature, k.name, k.recent_videos) for k in c.kinds]
     text = "\n".join(drift.summary_lines(report))
-    assert "candidate odd: novel" in text and "spin transitions (in 0% of the recent videos)" in text
+    assert "candidate odd: novel" in text and "- unusual here: hook (opening shot) 0.30 s (median " in text
+    assert "- in few or no recent videos: spin transitions (0%), pan effects (0%), speed_ramp_on_beat (0%)" in text
 
 
 def test_candidate_is_not_compared_with_itself():

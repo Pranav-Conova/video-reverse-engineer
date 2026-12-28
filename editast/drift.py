@@ -726,13 +726,13 @@ def candidate_lines(c: Candidate, n_recent: int) -> list[str]:
         return lines
     unusual = [f"{x.label} {format_value(x.value, x.unit)} (median {format_value(x.recent_median, x.unit)})"
                for x in c.numbers if x.unusual]
-    unusual += [f"{_use(k)} (in {k.recent_videos:.0%} of the recent videos)" for k in c.kinds if k.recent_videos <= 0.1]
+    rare = [f"{_use(k)} ({k.recent_videos:.0%})" for k in c.kinds if k.recent_videos <= 0.1]
     common = [f"{_use(k)} ({k.recent_videos:.0%})" for k in reversed(c.kinds)
               if k.recent_videos >= UNIVERSAL and k.name != "cut"]
-    if unusual:
-        lines.append("- unusual here: " + _some(unusual, 8))
-    if common:
-        lines.append("- already in most recent videos: " + _some(common, 8))
+    for text, items in (("unusual here", unusual), ("in few or no recent videos", rare),
+                        ("already in most recent videos", common)):
+        if items:
+            lines.append(f"- {text}: {_some(items, 6)}")
     return lines
 
 
