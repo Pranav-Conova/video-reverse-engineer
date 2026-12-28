@@ -572,13 +572,15 @@ def cmd_retention(args: argparse.Namespace, ui: _Ui) -> int:
         report = retention.join_retention(edit, curve, name)
     except ValueError as exc:
         raise CliError(str(exc)) from exc
-    table = Table(title=f"{name}: {report.duration:.1f} s, seen in steps of {report.step:.2f} s",
+    table = Table(title=escape(f"{name}: {report.duration:.1f} s, seen in steps of {report.step:.2f} s"),
                   box=box.SIMPLE_HEAD)
     for col in ("section", "from", "to", "viewers", "change"):
         table.add_column(col, justify="left" if col == "section" else "right")
     for s in report.sections:
-        table.add_row(s.role, f"{s.start:.1f} s", f"{s.end:.1f} s", f"{s.viewers_start:.0%} -> {s.viewers_end:.0%}",
-                      f"{100 * s.change:+.0f}%")
+        seen = s.change is not None
+        table.add_row(s.role, f"{s.start:.1f} s", f"{s.end:.1f} s",
+                      f"{s.viewers_start:.0%} -> {s.viewers_end:.0%}" if seen else "the curve cannot tell",
+                      f"{100 * s.change:+.0f}%" if seen else "-")
     ui.out.print(table)
     for line in retention.summary_lines(report):
         ui.out.print(Text(line), soft_wrap=True)

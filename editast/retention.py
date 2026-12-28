@@ -8,26 +8,31 @@ the curve and :func:`join_retention` puts the two together:
   that left is compared with the steps around it (a median over :data:`WINDOW`
   steps on both sides, so a curve that falls steadily has no moments, however
   steep it is). A step that loses clearly more is a *drop-off*; one that loses
-  clearly less, or gains viewers, is a *peak* (rewatched, or skipped to). Clearly
-  means :data:`THRESHOLD` times the noise and at least :data:`MIN_EXCESS` of the
-  viewers. The noise is how much the curve jitters by itself, or how much it has
-  to jitter with so few viewers left, whichever is more.
+  clearly less, or gains viewers, is a *peak* (rewatched, or skipped to). A loss
+  soon after a peak that only takes the curve back to its trend is a *replay
+  end*, not a drop-off. Clearly means :data:`THRESHOLD` times the noise and at
+  least :data:`MIN_EXCESS` of the viewers. The noise is how much the curve jitters
+  by itself, or how much it has to jitter with so few viewers left, whichever is
+  more. When the number of views is not known, one rounding step of the values
+  counts as one viewer, so whole percentages only show large losses.
 * **Decisions.** Each moment lists what the edit did from :data:`REACTION` seconds
   before it (nobody leaves on the exact frame) until its end, which shot was on
   screen and for how long nothing had changed.
 * **Sections and shots.** How many of the viewers who saw a section or shot start
-  were gone at its end.
+  were gone at its end, unless it is too short for the curve to tell.
 
 The opening is reported on its own: every video loses viewers in its first
-seconds, so that is not a finding about one cut.
+seconds, so that is not a finding about one cut. It is :data:`OPENING` seconds
+long, a fifth of a video under 15 s, or up to the second point of a coarse curve.
 
-The export does not say how many views it is made of, but its rounding does: every
-value is a share ``k / N`` of the ``N`` views, and for curves from up to
-:data:`MAX_VIEWS` views only the right ``N`` makes all of them whole numbers.
+The export does not say how many views it is made of, but its values do: each is a
+share ``k / N`` of the ``N`` views, so the right ``N`` makes all of them whole
+numbers. That works up to :data:`MAX_VIEWS` views and when the values are precise
+enough; whole percentages, for example, fit too many ``N`` to tell.
 
-The curve has about 100 points, so it resolves 1% of the video: 0.3 s of a 30 s
-Short, 6 s of a 10 minute video. A drop-off next to a cut is a lead to test, not
-proof that the cut caused it.
+The curve has about 100 points (a finer one is averaged down to 100-200), so it
+resolves 1% of the video: 0.3 s of a 30 s Short, 6 s of a 10 minute video. A
+drop-off next to a cut is a lead to test, not proof that the cut caused it.
 """
 
 from __future__ import annotations
@@ -41,7 +46,7 @@ import zipfile
 import zlib
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, Optional, Sequence, TypeVar
+from typing import Iterator, Literal, Optional, Sequence, TypeVar, Union
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
@@ -234,6 +239,9 @@ def _parse(rows: Sequence[Sequence[str]], duration: float, source: str) -> Curve
         raise RetentionError("the retention values are not percentages or shares of viewers")
     decimals = _decimals(100.0 * values)
     views = _count_views(100.0 * values, decimals)
+    if views is None and decimals == 0:
+        warnings.append("the values are whole percentages, so only large drops stand out: "
+                        "with one or two decimals you would see more")
     grid = np.linspace(times[0], times[-1], len(times))  # even steps, whatever was missing
     values = np.interp(grid, times, values)
     many = len(grid) // 100
@@ -283,7 +291,7 @@ class Decision(_Model):
 
 
 class Moment(_Model):
-    kind: Literal["drop-off", "peak"]
+    kind: Literal["drop-off", "peak", "replay end"]
     start: float
     end: float
     change: float = Field(description="change in the number of viewers over the moment, as a share of those "
@@ -293,7 +301,8 @@ class Moment(_Model):
     section: str = Field(description="role of the section it starts in")
     shot: str = Field(description="shot on screen when it starts")
     shot_age: float = Field(description="seconds that shot had been on screen")
-    still_for: float = Field(description="seconds since the edit last did anything: a cut, an effect, a text")
+    still_for: float = Field(description="seconds since the edit last changed anything: a cut, a running or ending "
+                                         "effect, a text, a word")
     decisions: list[Decision]
 
 
@@ -304,9 +313,10 @@ class Span(_Model):
     role: str = ""
     start: float
     end: float
-    viewers_start: float = Field(description="share of all viewers, 1.0 = everyone")
-    viewers_end: float
-    change: float = Field(description="change in the number of viewers, as a share of those at its start")
+    viewers_start: Optional[float] = Field(description="share of all viewers, 1.0 = everyone; null (like the next "
+                                                       "two) when the curve cannot tell")
+    viewers_end: Optional[float]
+    change: Optional[float] = Field(description="change in the number of viewers, as a share of those at its start")
 
 
 class RetentionReport(_Model):
@@ -318,15 +328,16 @@ class RetentionReport(_Model):
     curve: str = Field(description="file the curve was read from")
     duration: float
     step: float = Field(description="seconds between two points of the curve: nothing shorter can be seen")
-    views: Optional[int] = Field(description=f"views the curve is made of, worked out from its rounding; null when "
-                                             f"that does not tell (over {MAX_VIEWS} views, or not rounded)")
+    views: Optional[int] = Field(description=f"views the curve is made of, worked out from its values; null when they "
+                                             f"do not tell (over {MAX_VIEWS} views, or rounded too much)")
     average: float = Field(description="average share of the video that was watched (average percentage viewed)")
     opening: float = Field(description="length of the opening, in seconds")
     opening_viewers: float = Field(description="share of all viewers still watching after the opening")
-    noise: float = Field(description="how much the loss per step jitters by itself (robust standard deviation)")
-    moments: list[Moment] = Field(description="strongest first")
+    noise: float = Field(description="how much the loss per step jitters by itself where the curve is steadiest "
+                                     "(robust standard deviation)")
+    moments: list[Moment] = Field(description="strongest first, the ends of replayed parts last")
     sections: list[Span]
-    shots: list[Span] = Field(description="shots that are at least one step long")
+    shots: list[Span] = Field(description="shots that are long enough for the curve to tell")
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -338,28 +349,31 @@ def join_retention(edit: Edit, curve: Curve, name: str = "") -> RetentionReport:
     shots = edit.shots()
     if not shots:
         raise RetentionError("the edit has no shots")
-    duration = edit.media.duration or shots[-1].end
+    duration, times = edit.media.duration or shots[-1].end, curve.times
     loss, normal, noise = _losses(curve)
-    first, last = np.searchsorted(curve.times, [min(OPENING, 0.1 * duration), duration])
+    opening = max(min(OPENING, 0.2 * duration), float(times[1]))  # a loss needs two points to show
+    first, last = np.searchsorted(times, [opening, duration])
     decisions = edit_decisions(edit)
     excess = loss - normal
     excess[:first] = excess[last:] = 0.0  # the opening, and what the edit does not cover
-    moments = [_moment(edit, decisions, curve, loss, normal, noise, a, b) for a, b in _runs(excess, noise)]
-    opening = min(OPENING, 0.5 * duration)
+    moments = [_moment(edit, decisions, curve, kind, loss, normal, noise, a, b)
+               for kind, a, b in _kinds(excess, noise, _runs(excess, noise))]
     warnings = list(curve.warnings)
+    if times[-1] < 0.9 * duration or times[0] > max(0.1 * duration, curve.step):
+        warnings.append(f"the curve covers {times[0]:.1f}-{times[-1]:.1f} s but the edit is {duration:.1f} s long: "
+                        "is it the right file, and the right --duration?")
     if curve.views is not None and curve.views < FEW_VIEWS:
         warnings.append(f"the curve is made of only {curve.views} views, so one person leaving moves it by "
                         f"{1 / curve.views:.1%}: wait for more views before you act on it")
     if curve.step > 2.0:
         warnings.append(f"one step of the curve is {curve.step:.1f} s, so a moment can cover many decisions")
-    spans = [_span(curve, s.id, s.role, s.start, s.end) for s in edit.timeline.sections]
     return RetentionReport(
         video=name or edit.media.source, curve=curve.source, duration=_round(duration), step=_round(curve.step),
         views=curve.views, average=_round(curve.values.mean()), opening=_round(opening),
         opening_viewers=_round(curve.at(opening)), noise=_round(noise.min()),
-        moments=sorted(moments, key=lambda m: -m.strength), sections=spans,
-        shots=[_span(curve, s.id, "", s.start, s.end) for s in shots if s.duration >= curve.step],
-        warnings=warnings,
+        moments=sorted(moments, key=lambda m: (m.kind == "replay end", -m.strength)),
+        sections=[_span(curve, s, s.role) for s in edit.timeline.sections],
+        shots=[span for span in (_span(curve, s) for s in shots) if span.change is not None], warnings=warnings,
     )
 
 
@@ -368,20 +382,25 @@ def _losses(curve: Curve) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
     Normal is the median of the steps around it. The window shrinks towards the
     ends but stays symmetric, so that the steep start of a curve is compared with
-    a trend and not only with the flatter part behind it.
+    a trend and not only with the flatter part behind it. From a step that starts
+    with nobody watching, nobody can leave.
     """
-    watching = np.maximum(curve.values[:-1], 1e-6)
-    loss = 1.0 - curve.values[1:] / watching
+    people = curve.views or 1.0 / max(curve.rounding, 1e-9)  # not known: one rounding step is one viewer
+    one = max(1.0 / people, 0.001)  # one viewer, or 0.1% of a large audience; less than half of it is nobody
+    seen, watching = curve.values[:-1] > 0.5 * one, np.maximum(curve.values[:-1], one)
+    loss = np.where(seen, 1.0 - curve.values[1:] / watching, 0.0)
     n = len(loss)
     normal = np.empty(n)
     for i in range(n):
         half = min(WINDOW, i, n - 1 - i)
         normal[i] = np.median(loss[i - half:i + half + 1])
-    noise = np.full(n, max(1.4826 * float(np.median(np.abs(loss - normal)[2:n - 2])), 1e-3))
-    if curve.views is not None:  # so many people leave by chance: binomial, with at least one of them expected
-        viewers = np.maximum(watching * curve.views, 1.0)
-        noise = np.maximum(noise, np.sqrt(np.maximum(normal, 1.0 / viewers) / viewers))
-    return loss, normal, noise
+    scale = np.sqrt(watching)  # chance moves the share of n viewers by about 1 / sqrt(n)
+    jitter = (np.abs(loss - normal) * scale)[2:n - 2][seen[2:n - 2]]
+    # The 80% quantile, not the median: with few viewers nobody leaves in most of the steps.
+    noise = np.maximum(float(np.quantile(jitter if jitter.size else 0.0, 0.8)) / 1.28 / scale, 1e-3)
+    # So many people leave by chance: binomial, with at least one of them expected.
+    chance = np.sqrt(np.maximum(normal, 1.0 / (watching * people)) / (watching * people))
+    return loss, normal, np.maximum(noise, chance)
 
 
 def _runs(excess: np.ndarray, noise: np.ndarray) -> list[tuple[int, int]]:
@@ -392,17 +411,32 @@ def _runs(excess: np.ndarray, noise: np.ndarray) -> list[tuple[int, int]]:
     return [(a, b) for a, b in zip(edges, edges[1:]) if flags[a]]
 
 
-def _moment(edit: Edit, decisions: Sequence[Decision], curve: Curve, loss: np.ndarray,
+def _kinds(excess: np.ndarray, noise: np.ndarray,
+           runs: Sequence[tuple[int, int]]) -> Iterator[tuple[str, int, int]]:
+    """Each run with its kind. A loss that only takes back what a recent peak had gained is a ``replay end``.
+
+    Recent runs are at most ``2 * WINDOW`` steps apart. Viewers who skip a part and
+    come back are a drop-off and a peak that cancel out, so nothing was gained.
+    """
+    lost, last = 0.0, 0  # viewers lost beyond normal since the first of the recent runs; end of the last one
+    for a, b in runs:
+        lost = excess[last:a].sum() + lost if last and a - last <= 2 * WINDOW else 0.0
+        change = excess[a:b].sum()
+        replayed = lost < 0 < change and lost + change < max(THRESHOLD * noise[a], MIN_EXCESS)
+        yield "peak" if change < 0 else "replay end" if replayed else "drop-off", a, b
+        lost, last = min(lost + change, 0.0) if replayed else lost + change, b
+
+
+def _moment(edit: Edit, decisions: Sequence[Decision], curve: Curve, kind: str, loss: np.ndarray,
             normal: np.ndarray, noise: np.ndarray, a: int, b: int) -> Moment:
     start, end = float(curve.times[a]), float(curve.times[b])  # step i runs from point i to point i + 1
     shot, section = _last_started(edit.shots(), start), _last_started(edit.timeline.sections, start)
-    last = max((d.time for d in decisions if d.time <= start), default=0.0)
     excess = loss[a:b] - normal[a:b]
     return Moment(
-        kind="drop-off" if excess[0] > 0 else "peak", start=_round(start), end=_round(end),
+        kind=kind, start=_round(start), end=_round(end),
         change=_round(np.prod(1.0 - loss[a:b]) - 1.0), expected=_round(np.prod(1.0 - normal[a:b]) - 1.0),
         strength=round(float((np.abs(excess) / noise[a:b]).max()), 1), section=section.role, shot=shot.id,
-        shot_age=_round(start - shot.start), still_for=_round(start - last),
+        shot_age=_round(start - shot.start), still_for=_round(_still_for(edit, decisions, start)),
         decisions=[d for d in decisions if start - REACTION <= d.time <= end],
     )
 
@@ -411,10 +445,26 @@ def _last_started(nodes: Sequence[_T], t: float) -> _T:
     return next((n for n in reversed(nodes) if n.start <= t), nodes[0])
 
 
-def _span(curve: Curve, node_id: str, role: str, start: float, end: float) -> Span:
-    a, b = curve.at(start), curve.at(end)
-    return Span(id=node_id, role=role, start=_round(start), end=_round(end), viewers_start=_round(a),
-                viewers_end=_round(b), change=_round(b / a - 1.0 if a > 0 else 0.0))
+def _still_for(edit: Edit, decisions: Sequence[Decision], t: float) -> float:
+    """Seconds since anything changed at ``t``; 0 while an effect runs (a freeze frame stands still, though)."""
+    effects = [e for _, e in edit.effects()]
+    if any(e.start <= t < e.end and e.type != "freeze" for e in effects):
+        return 0.0
+    changes = [d.time for d in decisions] + [n.end for n in (*effects, *edit.overlays)]
+    changes += [w.start for text in edit.overlays for w in text.words]
+    return t - max((c for c in changes if c <= t), default=0.0)
+
+
+def _span(curve: Curve, node: Union[Section, Shot], role: str = "") -> Span:
+    """How a section or shot kept its viewers, if the curve has a step inside it and covers nearly all of it."""
+    length = node.end - node.start
+    covered = min(node.end, curve.times[-1]) - max(node.start, curve.times[0])
+    a = b = change = None
+    if covered >= 0.999 * curve.step and length - covered <= max(curve.step, 0.1 * length):
+        a, b = curve.at(node.start), curve.at(node.end)
+        a, b, change = _round(a), _round(b), _round(b / a - 1.0 if a > 0 else 0.0)
+    return Span(id=node.id, role=role, start=_round(node.start), end=_round(node.end), viewers_start=a, viewers_end=b,
+                change=change)
 
 
 def edit_decisions(edit: Edit) -> list[Decision]:
@@ -456,10 +506,11 @@ def _round(x: float) -> float:
 
 def summary_lines(report: RetentionReport, limit: int = 5) -> list[str]:
     """The report in sentences, strongest moments first."""
-    lines = [f"average viewed: {report.average:.0%} of the video; still watching after {report.opening:g} s: "
+    lines = [f"average viewed: {report.average:.0%} of the video; still watching after {round(report.opening, 1):g} s: "
              f"{report.opening_viewers:.0%}" + (f"; {report.views} views" if report.views else "")]
+    words = {"drop-off": "viewers leave", "peak": "viewers stay or come back", "replay end": "a replayed part ends"}
     for m in report.moments[:limit]:
-        what = "viewers leave" if m.kind == "drop-off" else "viewers stay or come back"
+        what = "fewer viewers come back" if m.kind == "drop-off" and m.change >= 0 else words[m.kind]
         lines.append(f"{m.start:.2f}-{m.end:.2f} s, {m.section}: {what}, {_change(m.change)} "
                      f"(normal here: {_change(m.expected)})")
         on_screen = f"  on screen: shot {m.shot} for {m.shot_age:.1f} s"

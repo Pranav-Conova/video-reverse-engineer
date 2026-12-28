@@ -161,8 +161,10 @@ def test_number_of_views_follows_from_the_rounding(tmp_path, views, decimals, ex
 def test_rounded_values_do_not_make_up_an_audience(tmp_path, decimals):
     """Every whole percentage is close to some k / 80, and every one with one decimal to some k / 800."""
     smooth = 40.0 + 60.0 * np.exp(-np.arange(100) / 30.0)
-    for values in (smooth, np.full(100, 100.0), np.repeat([96.0, 91.0, 88.0, 80.0], 25)):
-        assert read_retention(write(tmp_path / "a.csv", studio(values, decimals=decimals)), 40.0).views is None
+    for values in (np.full(100, 100.0), np.repeat([96.0, 91.0, 88.0, 80.0], 25), smooth):
+        curve = read_retention(write(tmp_path / "a.csv", studio(values, decimals=decimals)), 40.0)
+        assert curve.views is None
+    assert ("whole percentages" in " ".join(curve.warnings)) == (decimals == 0)
 
 
 def test_a_missing_column_name_is_read_by_position(tmp_path):
@@ -236,10 +238,11 @@ def test_drop_off_names_the_shot_and_what_the_edit_just_did():
     assert (peak.kind, peak.start) == ("peak", 30.2) and peak.change > 0
     assert [(d.what, d.time) for d in peak.decisions] == [('text "WAIT for it, it is wo..."', 30.0)]
     assert (still.kind, still.start, still.decisions) == ("drop-off", 19.0, [])
-    assert still.still_for == pytest.approx(7.0)  # nothing since the flash at 12 s
+    assert still.still_for == pytest.approx(6.8)  # nothing since the flash ended at 12.2 s
     text = "\n".join(summary_lines(report))
-    assert "10.20-10.60 s, body: viewers leave, -8." in text and "10.00 s: whip transition + body section starts" in text
-    assert "nothing had changed for 7.0 s" in text and "viewers stay or come back, +" in text
+    assert "10.20-10.60 s, body: viewers leave, -8." in text
+    assert "10.00 s: whip transition + body section starts" in text
+    assert "nothing had changed for 6.8 s" in text and "viewers stay or come back, +" in text
 
 
 def test_neighbouring_steps_are_one_moment():
@@ -264,6 +267,112 @@ def test_sections_and_shots_say_how_many_viewers_they_kept():
     assert RetentionReport.model_validate_json(report.model_dump_json()) == report
 
 
+def test_rounding_alone_makes_no_moments(tmp_path):
+    seconds = np.arange(41)
+    smooth = 40.0 + 60.0 * np.exp(-seconds / 12.0)
+    drop = np.where(seconds >= 20, 0.88, 1.0) * smooth
+    for values, starts in ((smooth, []), (drop, [19.0])):
+        curve = read_retention(write(tmp_path / "own.csv", table(seconds, values, decimals=0)), 40.0)
+        assert [m.start for m in join_retention(one_shot(), curve).moments] == starts
+
+
+def test_few_views_are_seen_in_unrounded_api_values(tmp_path):
+    viewers = np.round(38 * np.exp(-np.arange(100) / 45.0))
+    api = {"columnHeaders": [{"name": "elapsedVideoTimeRatio"}, {"name": "audienceWatchRatio"}],
+           "rows": [[(i + 1) / 100, v / 38] for i, v in enumerate(viewers)]}
+    report = join_retention(one_shot(), read_retention(write(tmp_path / "a.json", json.dumps(api)), 40.0))
+    assert report.views == 38 and report.moments == [] and "made of only 38 views" in report.warnings[0]
+
+
+def test_noise_grows_when_few_viewers_are_left():
+    """5000 people who leave by chance, at a steady rate, until 3% are left."""
+    found = 0
+    for seed in range(20):
+        rng, viewers = np.random.default_rng(seed), [5000]
+        for _ in range(99):
+            viewers.append(rng.binomial(viewers[-1], 0.03 ** (1 / 99)))
+        found += bool(join_retention(one_shot(), curve_of(100.0 * np.array(viewers) / 5000)).moments)
+    assert found <= 3
+
+
+def test_nobody_watching_is_not_a_base_for_a_change():
+    viewers = np.maximum(np.round(38 * np.exp(-np.arange(100) / 25.0)), 1)
+    for views, nobody in ((38, 0.0), (None, 0.0), (None, 1e-12)):  # also after interpolation
+        viewers[90] = nobody
+        report = join_retention(one_shot(), curve_of(100.0 * viewers / 38, views=views))
+        assert all(-1.0 <= m.change < 10.0 for m in report.moments)
+
+
+def test_the_end_of_a_replayed_part_is_no_drop_off():
+    values = decay()
+    values[50:53] *= 1.25
+    peak, end = join_retention(one_shot(), curve_of(values)).moments
+    assert (peak.kind, end.kind) == ("peak", "replay end") and end.change == pytest.approx(-0.2, abs=0.02)
+    assert "a replayed part ends, -20" in "\n".join(summary_lines(join_retention(one_shot(), curve_of(values))))
+    values[53:] *= 0.9  # now it ends lower than it began
+    assert {m.kind for m in join_retention(one_shot(), curve_of(values)).moments} == {"peak", "drop-off"}
+
+
+def test_fewer_newcomers_are_not_called_leaving():
+    values = 50.0 * 1.02 ** np.arange(100)
+    values[50:] *= 0.985
+    (moment,) = join_retention(one_shot(), curve_of(values)).moments
+    assert moment.kind == "drop-off" and moment.change > 0
+    assert "fewer viewers come back, +0.5% (normal here: +2.0%)" in "\n".join(summary_lines(
+        join_retention(one_shot(), curve_of(values))))
+
+
+def test_running_effects_and_new_words_are_changes():
+    curve, edit = curve_of(decay({70: 0.09})), one_shot()
+    still = [join_retention(edit, curve).moments[0].still_for]
+    for effect in (Zoom(start=12.0, end=39.0), Freeze(start=12.0, end=39.0), Zoom(start=12.0, end=20.0)):
+        edit.shots()[1].effects = [effect]
+        still.append(join_retention(edit, curve).moments[0].still_for)
+    edit.overlays = [TextOverlay(start=11.0, end=39.0, words=[Word(text="a", start=25.0, end=39.0)])]
+    still.append(join_retention(edit, curve).moments[0].still_for)
+    assert still == pytest.approx([17.8, 0.0, 15.8, 7.8, 2.8])
+
+
+def test_what_is_shorter_than_a_step_gets_no_number(tmp_path, capsys):
+    """10 minutes, so a point of the curve every 6 s: nothing is known about a hook of 2.5 s."""
+    values = np.concatenate([[97.0, 76.0, 60.0], 59.0 * 0.99 ** np.arange(97)])
+    edit = one_shot(600.0, hook=2.5)
+    report = join_retention(edit, curve_of(values, 600.0))
+    hook, body = report.sections
+    assert (hook.viewers_start, hook.viewers_end, hook.change) == (None, None, None) and body.change < -0.6
+    assert (report.opening, report.opening_viewers) == (9.0, 0.76) and [s.id for s in report.shots] == ["s2"]
+    assert "still watching after 9 s: 76%" in summary_lines(report)[0]
+    values[1:3] = 96.0, 60.0  # the loss comes right after the opening
+    assert [m.start for m in join_retention(edit, curve_of(values, 600.0)).moments] == [9.0]
+    file, curve = edit.save(tmp_path / "long.edit.json"), write(tmp_path / "All.csv", studio(values))
+    assert main(["retention", str(file), str(curve), "-o", str(tmp_path)]) == 0
+    assert "the curve cannot tell" in capsys.readouterr().out
+
+
+def test_the_opening_of_a_short_video_is_not_a_moment():
+    report = join_retention(one_shot(15.0, 2.0), curve_of(decay({14: 0.08}), 15.0))  # 2.0-2.2 s
+    assert report.opening == 3.0 and report.moments == []
+    assert join_retention(one_shot(5.0, 2.0), curve_of(decay({30: 0.08}), 5.0)).opening == 1.0
+
+
+def test_a_finer_curve_shows_the_same_drop(tmp_path):
+    for n in (101, 601, 1201):  # viewers need a second to leave
+        t = np.linspace(0.0, 60.0, n)
+        values = (45.0 + 55.0 * np.exp(-t / 15.0)) * (1.0 - 0.12 * np.clip(t - 30.0, 0.0, 1.0))
+        curve = read_retention(write(tmp_path / "a.csv", table(t, values)), 60.0)
+        (moment,) = join_retention(one_shot(60.0), curve).moments
+        assert 100 <= len(curve.times) < 200 and moment.start == pytest.approx(30.0, abs=0.6)
+
+
+def test_a_curve_of_only_a_part_of_the_edit_is_said(tmp_path):
+    path = write(tmp_path / "a.csv", table(np.arange(21), 100.0 - 2.0 * np.arange(21)))
+    report = join_retention(one_shot(), read_retention(path, 40.0))
+    assert "the curve covers 0.0-20.0 s but the edit is 40.0 s long" in report.warnings[0]
+    assert report.sections[0].change == pytest.approx(-0.2) and report.sections[1].change is None
+    report = join_retention(one_shot(), read_retention(write(tmp_path / "All.csv", studio(decay())), 20.0))
+    assert "the curve covers 0.1-19.9 s" in report.warnings[0]
+
+
 def test_curve_beyond_the_edit_is_not_blamed_on_it():
     """An edit of the first 40 s of an 80 s video: the dip at 60 s is out of its sight."""
     edit = make_edit()
@@ -278,6 +387,9 @@ def test_length_of_a_partly_analysed_video_is_unknown():
     edit.provenance = {"config": {"max_duration": 300.0}}
     assert full_duration(edit) == 40.0
     edit.provenance = {"config": {"max_duration": 40.0}}
+    with pytest.raises(RetentionError, match="stopped after 40 s"):
+        full_duration(edit)
+    edit.media.duration, edit.media.analysis_fps = 40.1, 5.0  # stopped half a frame late
     with pytest.raises(RetentionError, match="stopped after 40 s"):
         full_duration(edit)
     with pytest.raises(RetentionError, match="no shots"):
@@ -310,6 +422,12 @@ def test_cli_retention(tmp_path, capsys):
 
     assert main(["retention", str(edit), str(curve), "--duration", "80", "-o", str(out)]) == 0
     assert "20.40-21.20 s, body: viewers leave" in capsys.readouterr().out
+
+
+def test_cli_keeps_brackets_in_the_name(tmp_path, capsys):
+    edit = make_edit().save(tmp_path / "clip [red].edit.json")
+    assert main(["retention", str(edit), str(write(tmp_path / "a.csv", studio(decay()))), "-o", str(tmp_path)]) == 0
+    assert "clip [red]: 40.0 s" in capsys.readouterr().out
 
 
 def test_cli_retention_errors(tmp_path, capsys):
