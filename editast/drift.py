@@ -49,8 +49,9 @@ times (every possible split when there are few), and
   mixes and patterns, one kind went from optional to near-universal (in
   :data:`UNIVERSAL` of the recent videos).
 * ``stable``: no shift found, or one too small to matter. Small sets can miss one.
-* ``inconclusive``: looks shifted (drift of at least :data:`MATERIAL`, or a size of
-  at least :data:`LARGE_CHANGE`), but chance could explain it; or fewer than
+* ``inconclusive``: looks shifted (drift of at least :data:`MATERIAL`, a median that
+  moved by at least :data:`LARGE_CHANGE`, or a share of videos or of a mix that moved
+  by at least :data:`LARGE_SHARE`), but chance could explain it; or fewer than
   :data:`SMALL_COHORT` videos on a side have the feature, because the set is small
   or because the habit is gone. A drop that is gone shows up under patterns.
 
@@ -93,7 +94,8 @@ MIN_VALUES = 3  # videos per cohort needed to measure the drift at all
 MIN_LEAD = 1.0  # s of video needed on both sides of a drop to compare the pace around it
 MATERIAL = 0.2  # distance that matters: two normal distributions half a standard deviation apart
 SMALL_CHANGE = (0.05, 0.03)  # size of a number's change that never matters: of the baseline median, or in points
-LARGE_CHANGE = (0.25, 0.10)  # size that is not called stable, even if chance could explain it
+LARGE_CHANGE = (0.25, 0.10)  # change of a median that is not called stable, even if chance could explain it
+LARGE_SHARE = 0.5  # the same for a kind or pattern: from half of the videos to none, say
 FALSE_DISCOVERY_RATE = 0.1  # expected share of false alarms among the flagged features
 MAX_SPLITS = 5000  # random splits when there are too many to try them all
 CONVERGED = 0.5  # recent / baseline interquartile range at which a number has converged
@@ -676,8 +678,13 @@ def _set_statuses(features: Sequence[Feature]) -> None:
 
 
 def _looks_shifted(f: Feature) -> bool:
-    """Is the change large enough to mention, even if chance could explain it?"""
-    return (f.drift or 0.0) >= MATERIAL or (f.size or 0.0) >= LARGE_CHANGE[f.unit == "share"]
+    """Is the change, as the table shows it, large enough to mention even if chance could explain it?"""
+    if (f.drift or 0.0) >= MATERIAL:
+        return True
+    if f.kind != "number":
+        return any(abs(new - old) >= LARGE_SHARE - _EPS for _, old, new in kinds_moved(f))
+    change = f.change if f.unit == "share" or f.relative_change is None else f.relative_change
+    return change is not None and abs(change) >= LARGE_CHANGE[f.unit == "share"]
 
 
 def _overall(features: Sequence[Feature], n_a: int, n_b: int) -> Overall:

@@ -224,10 +224,21 @@ def test_a_large_change_is_not_called_stable():
     """The hook of 8 videos halved, but these 8 vary so much that chance could do that (p = 0.28)."""
     report = compare_cohorts(cohort("a", 8, seed=29), cohort("b", 8, seed=30, opening=2.6))
     f = by_key(report)["opening_shot"]
-    assert f.relative_change < -0.45 and f.size > drift.LARGE_CHANGE[0] and f.drift < drift.MATERIAL
+    assert f.relative_change < -0.45 < -drift.LARGE_CHANGE[0] and f.drift < drift.MATERIAL
     text = "\n".join(drift.summary_lines(report))
     assert f.status == "inconclusive" and "possible shifts" in text
     assert "(1 = same editing)" in text and "converg" not in text + drift_html(report)  # nobody tested that
+
+
+def test_a_habit_that_most_videos_lost_is_not_called_stable():
+    """Zooms on the drop in 3 of 5 real edits and then in none: among so many patterns, chance does that."""
+    files = [(path.name, Edit.load(path)) for path in EXAMPLES.glob("*.edit.json")]
+    files.sort(key=lambda file: file[0])  # paths sort differently on Windows
+    f = by_key(compare_cohorts(files[:5], files[5:]))["patterns"]
+    assert (f.shares[0].name, f.shares[0].change) == ("effect_on_drop:zoom", -0.6)
+    assert f.drift < drift.MATERIAL and f.status == "inconclusive"
+    f.shares = [s for s in f.shares if abs(s.change) < 0.5]
+    assert f.shares and not drift._looks_shifted(f)
 
 
 def test_a_change_of_the_spread_is_described():
