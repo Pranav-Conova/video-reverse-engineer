@@ -160,16 +160,16 @@ def test_tempo_stays_within_what_music_programs_accept():
 
 @pytest.mark.parametrize("offset", [0.0, 0.05, 0.3, 0.46, 0.8])
 def test_steady_gives_one_tempo_and_keeps_the_times(offset):
-    """Beats of 0.5 s with up to 0.04 s of error, one of them not found."""
-    error = [0.0, 0.03, -0.04, 0.02, 0.0, -0.03, 0.04, -0.02, 0.01, -0.01, 0.0]
+    """Beats of 0.5 s with up to 0.04 s of error, one of them not found and one downbeat wrong."""
+    error = [0.04, -0.02, 0.01, -0.03, 0.0, 0.02, -0.02, 0.02, -0.01, 0.01, -0.02]
     beats = [offset + 0.5 * i + e for i, e in enumerate(error) if i != 4]
-    edit = make_edit(beats, downbeats=[beats[1], beats[4], beats[8]], end=7.0)  # beats 1, 5 and 9
+    edit = make_edit(beats, downbeats=[beats[1], beats[4], beats[6], beats[8]], end=7.0)  # beats 1, 5, (7) and 9
     file = Reader(midi.to_midi(edit, steady=True))
     *first, (tick, tempo) = file.tempi
     assert tempo == pytest.approx(500_000, rel=0.01) and len(first) <= 1 and tick <= 2 * file.division
     assert file.times("cuts") == pytest.approx([0.77, 1.31, 2.6], abs=1e-3)
     bar = file.signatures[-1][0]
-    assert file.seconds(bar) % 2.0 == pytest.approx((offset + 0.5) % 2.0, abs=0.03)
+    assert (file.seconds(bar) - offset - 0.5 + 1.0) % 2.0 - 1.0 == pytest.approx(0.0, abs=0.015)
     assert len(Reader(midi.to_midi(edit)).tempi) > 5
 
 
