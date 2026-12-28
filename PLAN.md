@@ -56,6 +56,7 @@ in the module docstring of `nodes.py` and are binding for all modules.
 | reports | `report/html.py`, `report/tree.py` | `write_report(edit, path, ctx=None, signals=None) -> Path`; `build_tree(edit)`, `print_tree(edit, console=None)`, `summary_text(edit) -> str` |
 | render | `render/compiler.py`, `render/sources.py` | `render_edit(edit, sources, out_path, music=None, size=None, fps=None, progress=None, music_start=0.0) -> Path`; `retime_edit(edit, bpm, offset=0.0) -> Edit`; `warp_edit(edit, warp, k) -> Edit`; `VideoClipSource`, `SyntheticSource` |
 | fit | `fit.py` | `analyze_song(path) -> Song`; `fit_edit(template, song, name='') -> Fit`; `best_fit(templates, song) -> list[Fit]`; `BeatClock`, `song_window(music, start, duration)` |
+| vary | `vary.py` | `make_variants(edit, only=None, base='') -> list[Variant]` (one changed editing decision each, or the reason why not); `provenance["footage"]` makes `VideoClipSource` show the base's footage in every variant |
 | bench | `bench/generate.py`, `bench/evaluate.py` | `generate_case(seed, out_dir, ...) -> (Path, Edit)`; `generate_suite(out_dir, n, seed)`; `compare(truth, pred) -> dict`; `similarity(a, b) -> float`; `format_report(report) -> str` |
 
 ## Milestones
