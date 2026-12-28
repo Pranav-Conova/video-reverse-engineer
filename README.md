@@ -190,11 +190,12 @@ average viewed: 63% of the video; still watching after 3 s: 79%
   the edit: 18.87 s: zoom, 19.14 s: cut + pan, 19.29 s: zoom, 19.46 s: blur and 2 more
 ```
 
-A moment is listed when viewers leave, or come back, clearly faster than in the parts around it and than the curve jitters anyway, so a video that loses viewers steadily gets no list. You also get `<name>.retention.json`, and `<name>.retention.html`: the timeline report with the curve drawn under your cuts, effects and beats.
+A moment is listed when viewers leave, or come back, clearly faster than in the parts around it and than the curve jitters anyway, so a video that loses viewers steadily gets no list, or now and then one weak moment by chance. When a replayed part ends and the curve only falls back to its trend, the list says so instead of blaming the edit. You also get `<name>.retention.json`, and `<name>.retention.html`: the timeline report with the curve drawn under your cuts, effects and beats.
 
-- **Input**: Studio's `.zip` or `.csv` export, a YouTube Analytics API result, or your own `.csv` with the columns `time` (seconds) and `retention` (%), for platforms without an export.
-- **Few views**: the number of views is worked out from the rounding of the curve. With a small audience it takes a bigger drop to be listed, and under 100 views you get a warning.
-- **Resolution**: the curve has about 100 points, so it sees 0.3 s of a 30 s Short but only 6 s of a 10 minute video.
+- **Input**: Studio's `.zip` or `.csv` export, a YouTube Analytics API result, or your own `.csv` with the columns `time` (seconds) and `retention` (%) and at least 20 rows, for platforms without an export.
+- **Few views**: the number of views is worked out from the values of the curve. With a small audience it takes a bigger drop to be listed, and under 100 views you get a warning.
+- **Whole percentages** do not tell the number of views, so only large drops are listed: about 6% with most viewers left, 10% with half and 20-25% with a fifth of them left, more where the curve is steep. Give one or two decimals if you can.
+- **Resolution**: the curve has about 100 points, so it sees 0.3 s of a 30 s Short but only 6 s of a 10 minute video. A section shorter than that gets no number.
 - A drop-off next to a cut is a lead to test in your next edit, not proof that the cut caused it.
 
 ### 🔁 Turn any edit into a video template
