@@ -24,7 +24,10 @@ Sources provided here:
   centre-cropped to fill the output aspect (no letterbox). Shots sharing a
   ``Shot.source_group`` label map to the same clip, other shots are assigned
   round-robin (or randomly), and every clip keeps an in-point that advances
-  with use so a reused clip shows new footage.
+  with use so a reused clip shows new footage. A variant of an edit
+  (:mod:`editast.vary`) carries the footage plan of its base in
+  ``provenance["footage"]``: each of its shots then gets the clip and the
+  in-point it has in the base.
 * :class:`SyntheticSource` — procedural camera moves over textures from
   :mod:`editast.testing.synth`; each source group / shot gets its own texture
   and an optional per-shot camera velocity. Used by the benchmark, where the
@@ -91,6 +94,24 @@ def _group_key(shot: Shot) -> str:
     return f"group:{shot.source_group}" if shot.source_group else f"shot:{shot.index}"
 
 
+def base_footage(edit: Edit) -> tuple[list[tuple[Optional[str], float]], list[int]]:
+    """The footage plan of a variant (:mod:`editast.vary`) at the variant's present length.
+
+    Returns ``(source group, seconds of footage)`` for each shot of the base
+    edit, and for each shot of the variant the number of the base shot it is.
+    ``provenance["footage"]`` holds both as they were when the variant was
+    made, with the lengths of its shots: when it was fitted to a song since,
+    each base shot's seconds scale like the variant's copy of it.
+    """
+    plan, shots = edit.provenance["footage"], edit.shots()
+    kept = plan["shots"][-len(shots):]  # fitting can cut off the first shots, never the last
+    total = sum(length for _, length in kept)
+    overall = sum(s.duration for s in shots) / total if total > 0 else 1.0
+    scales = {i: s.duration / length for s, (i, length) in zip(shots, kept) if length > 0}
+    return ([(group, seconds * scales.get(i, overall)) for i, (group, seconds) in enumerate(plan["base"])],
+            [i for i, _ in kept])
+
+
 # --------------------------------------------------------------------------- user clips
 
 
@@ -125,6 +146,7 @@ class VideoClipSource:
         self._by_key: dict[str, int] = {}
         self._next = 0
         self._rng = np.random.default_rng(seed)
+        self._pinned: dict[int, tuple[int, float]] = {}  # shot index -> clip and in-point, from a footage plan
 
     def prepare(self, edit: Edit, size: Size, fps: float) -> None:
         self.fps = fps
@@ -136,12 +158,24 @@ class VideoClipSource:
         self._by_key = {}
         self._next = 0
         self._rng = np.random.default_rng(self.seed)
+        self._pinned = {}
+        if edit.provenance.get("footage"):  # a variant: hand out the footage of its base edit again
+            base, numbers = base_footage(edit)
+            given = []
+            for i, (group, seconds) in enumerate(base):
+                clip = self._clip_for(_group_key(Shot(index=i, source_group=group)))
+                given.append((clip, self._claim(clip, round(seconds * fps) / fps)))
+            self._pinned = {shot.index: given[i] for shot, i in zip(edit.shots(), numbers)}
         for shot in edit.shots():
             self.clip_for_shot(shot)
 
     def clip_for_shot(self, shot: Shot) -> int:
         """Index into ``paths`` of the clip used for ``shot`` (stable per source group)."""
-        key = _group_key(shot)
+        if shot.index in self._pinned:
+            return self._pinned[shot.index][0]
+        return self._clip_for(_group_key(shot))
+
+    def _clip_for(self, key: str) -> int:
         if key not in self._by_key:
             if self.assign == "random":
                 self._by_key[key] = int(self._rng.integers(len(self.paths)))
@@ -163,12 +197,22 @@ class VideoClipSource:
             return iter(())
         clip = self.clip_for_shot(shot)
         need = n_source_frames / self.fps
+        if shot.index in self._pinned:
+            start, duration = self._pinned[shot.index][1], self._probes[clip].duration
+            if duration > 0:  # a shot that is longer than in the base may have to start earlier in the clip
+                start = min(start, max(0.0, duration - need))
+        else:
+            start = self._claim(clip, need)
+        return self._stream(clip, start, need, n_source_frames, size)
+
+    def _claim(self, clip: int, need: float) -> float:
+        """In-point of ``need`` seconds of fresh footage, claimed so that later shots get other footage."""
         start = self._inpoints[clip]
         duration = self._probes[clip].duration
         if duration > 0 and start + need > duration:
             start = 0.0  # out of fresh footage: wrap around to the start of the clip
-        self._inpoints[clip] = start + need  # claimed now, so later shots get fresh footage
-        return self._stream(clip, start, need, n_source_frames, size)
+        self._inpoints[clip] = start + need
+        return start
 
     def _stream(self, clip: int, start: float, need: float, n: int, size: Size) -> Iterator[np.ndarray]:
         w, h = size
