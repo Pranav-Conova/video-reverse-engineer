@@ -11,7 +11,8 @@ import numpy as np
 import pytest
 
 from editast.ast import (
-    Drop, Edit, Flash, MediaInfo, Music, Section, Shot, TextOverlay, Timeline, Transition, assign_ids, shot_id,
+    Drop, Edit, Flash, Freeze, MediaInfo, Music, Section, Shot, TextOverlay, Timeline, Transition, Word, Zoom,
+    assign_ids, shot_id,
 )
 from editast.cli import main
 from editast.retention import (
@@ -54,6 +55,25 @@ def studio(values: np.ndarray, header: str = STUDIO, decimals: int = 2) -> str:
 def write(path: Path, text: str, encoding: str = "utf-8") -> Path:
     path.write_text(text, encoding=encoding)
     return path
+
+
+def write_zip(path: Path, files: dict[str, str]) -> Path:
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, text in files.items():
+            archive.writestr(name, text)
+    return path
+
+
+def table(xs, values, header: str = "time,retention", decimals: int = 2) -> str:
+    return header + "\n" + "".join(f"{x:.6g},{v:.{decimals}f}\n" for x, v in zip(xs, values))
+
+
+def one_shot(duration: float = 40.0, hook: float = 10.0) -> Edit:
+    """A hook and a body of one shot each, and nothing else."""
+    shots = [Shot(index=0, start=0.0, end=hook), Shot(index=1, start=hook, end=duration)]
+    return assign_ids(Edit(media=MediaInfo(source="a.mp4", duration=duration), timeline=Timeline(sections=[
+        Section(role="hook", start=0.0, end=hook, items=shots[:1]),
+        Section(role="body", start=hook, end=duration, items=shots[1:])])))
 
 
 # --------------------------------------------------------------------------- reading
@@ -130,11 +150,64 @@ def test_files_without_a_curve_are_errors(tmp_path, text, message):
 
 
 @pytest.mark.parametrize("views, decimals, expected", [(38, 2, 38), (412, 2, 412), (1999, 2, 1999), (31, 1, 31),
-                                                       (20000, 2, None), (412, 7, None)])
+                                                       (20000, 2, None), (412, 7, 412), (412, 13, 412), (100, 2, None)])
 def test_number_of_views_follows_from_the_rounding(tmp_path, views, decimals, expected):
     viewers = np.sort(np.random.default_rng(views).integers(views // 10, views + 1, 100))[::-1]
     path = write(tmp_path / "All.csv", studio(100.0 * viewers / views, decimals=decimals))
     assert read_retention(path, 40.0).views == expected
+
+
+@pytest.mark.parametrize("decimals", [0, 1])
+def test_rounded_values_do_not_make_up_an_audience(tmp_path, decimals):
+    """Every whole percentage is close to some k / 80, and every one with one decimal to some k / 800."""
+    smooth = 40.0 + 60.0 * np.exp(-np.arange(100) / 30.0)
+    for values in (smooth, np.full(100, 100.0), np.repeat([96.0, 91.0, 88.0, 80.0], 25)):
+        assert read_retention(write(tmp_path / "a.csv", studio(values, decimals=decimals)), 40.0).views is None
+
+
+def test_a_missing_column_name_is_read_by_position(tmp_path):
+    for header in ("Position dans la vidéo (%),Rétention absolue (%),Comparaison (%)",
+                   "Video position (%),Audience retention (%),x"):
+        curve = read_retention(write(tmp_path / "a.csv", studio(decay(), header)), 40.0)
+        assert curve.at(20.2) == pytest.approx(decay()[50] / 100, abs=1e-4) and "unknown column" in curve.warnings[0]
+
+
+def test_positions_from_0_to_1_and_a_line_for_excel(tmp_path):
+    shares = table(np.arange(100) / 100, decay() / 100, "position,retention", 4)
+    percent = "sep=;\n" + studio(decay()).replace(",", ";").replace(".", ",")
+    for text in (shares, percent):
+        curve = read_retention(write(tmp_path / "a.csv", text), 40.0)
+        assert curve.times[[0, -1]] == pytest.approx([0.2, 39.8])
+        assert curve.values == pytest.approx(decay() / 100, abs=1e-4)
+
+
+@pytest.mark.parametrize("header, scale, message", [
+    ("position (s),retention", 1.0, "'position .s.' is not a position in %"),
+    ("position,retention", 4.0, "is not a position in %"),  # runs to 160
+    ("time,retention", 12.0, "it has to be a share of the viewers"),
+    ("time,viewers", 1.0, "expected the columns"),
+])
+def test_what_is_no_share_of_the_viewers_per_position_is_refused(tmp_path, header, scale, message):
+    text = table(np.arange(41) * (scale if "position" in header else 1.0), decay()[:41] * scale, header)
+    with pytest.raises(RetentionError, match=message):
+        read_retention(write(tmp_path / "a.csv", text), 40.0)
+    with pytest.raises(RetentionError, match="more cells than the header"):
+        read_retention(write(tmp_path / "a.csv", table(range(41), decay()[:41]).replace(".", ",")), 40.0)
+
+
+def test_zip_skips_files_without_a_curve_and_says_what_it_read(tmp_path):
+    foreign = studio(decay(seed=1), "Videoposition (%),Zuschauerbindung (%)", 2).replace(",1.5", "")
+    path = write_zip(tmp_path / "a.zip", {"All.csv": STUDIO + "\n", "Leer.csv": "", "Organisch.csv": foreign})
+    curve = read_retention(path, 40.0)
+    assert curve.source == "a.zip/Organisch.csv" and len(curve.warnings) == 1
+    path = write_zip(tmp_path / "a.zip", {"New.csv": studio(decay()), "Old.csv": studio(decay())})
+    assert "2 curves: I read New.csv, not Old.csv" in read_retention(path, 40.0).warnings[0]
+    data = bytearray(write_zip(tmp_path / "a.zip", {"All.csv": studio(decay())}).read_bytes())
+    data[6] |= 1  # the flag for a password, in the header of the file and in the list of files
+    data[data.find(b"PK\x01\x02") + 8] |= 1
+    (tmp_path / "a.zip").write_bytes(bytes(data))
+    with pytest.raises(RetentionError, match="no .csv file with an audience retention column .*encrypted"):
+        read_retention(tmp_path / "a.zip", 40.0)
 
 
 # --------------------------------------------------------------------------- joining

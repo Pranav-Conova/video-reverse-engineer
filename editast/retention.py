@@ -38,7 +38,8 @@ import json
 import math
 import re
 import zipfile
-from dataclasses import dataclass
+import zlib
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Optional, Sequence, TypeVar
 
@@ -57,12 +58,15 @@ MIN_EXCESS = 0.01  # share of the remaining viewers
 REACTION = 1.0  # seconds a viewer may take to react to something
 OPENING = 3.0  # seconds
 MIN_POINTS = 20
-MAX_VIEWS = 2000  # with more, the size of the audience hardly adds noise
+MAX_VIEWS = 2000  # with more, too many numbers of views fit the rounded values
 FEW_VIEWS = 100  # below this the report warns
 
 _POSITION = re.compile(r"video position|elapsedvideotimeratio|^position|^time|^second", re.I)
-_RETENTION = re.compile(r"absolute audience retention|audiencewatchratio|^retention|^viewers", re.I)
+_RETENTION = re.compile(r"absolute audience retention|audiencewatchratio|^retention|^viewers.*%", re.I)
 _SECONDS = re.compile(r"^time|^second", re.I)
+_TIME_UNIT = re.compile(r"(\b|_)(s|secs?|seconds?|ms|min|minutes?)\b", re.I)
+_UNREADABLE = (UnicodeDecodeError, csv.Error, zipfile.BadZipFile, zlib.error, EOFError,
+               RuntimeError)  # a zip with a password or an unknown compression
 _T = TypeVar("_T", Shot, Section)
 
 
@@ -82,6 +86,7 @@ class Curve:
     source: str
     views: Optional[int] = None  # None: more than MAX_VIEWS, or not known
     warnings: tuple[str, ...] = ()
+    rounding: float = 0.0  # the values are rounded to multiples of this
 
     @property
     def step(self) -> float:
@@ -98,25 +103,22 @@ def read_retention(path: str | Path, duration: float) -> Curve:
     it), a result of the YouTube Analytics API (``.json``, or a ``.csv`` with its
     column names), and any ``.csv`` with a ``time`` column in seconds and a
     ``retention`` column. A header in another language is fine as long as the
-    first two columns are the position in % and the retention.
+    first two columns are the position in % and the retention. Positions may also
+    run from 0 to 1. What cannot be a share of the viewers per position is an error.
     """
     path = Path(path)
     if duration <= 0:
         raise RetentionError("the edit has no duration")
     try:
         if zipfile.is_zipfile(path):
-            name, rows = _from_zip(path)
-        elif path.suffix.lower() == ".json":
-            name, rows = path.name, _api_rows(path.read_text(encoding="utf-8-sig"))
-        else:
-            name, rows = path.name, _csv_rows(path.read_bytes())
-    except (OSError, UnicodeDecodeError, csv.Error, zipfile.BadZipFile) as exc:
-        raise RetentionError(f"cannot read {path}: {exc}") from exc
-    try:
-        times, values, views, warnings = _parse(rows, duration)
+            return _from_zip(path, duration)
+        if path.suffix.lower() == ".json":
+            return _parse(_api_rows(path.read_text(encoding="utf-8-sig")), duration, path.name)
+        return _parse(_csv_rows(path.read_bytes()), duration, path.name)
     except RetentionError as exc:
         raise RetentionError(f"{path.name}: {exc}") from None
-    return Curve(times, values, name, views, tuple(warnings))
+    except (OSError, *_UNREADABLE) as exc:
+        raise RetentionError(f"cannot read {path}: {exc}") from exc
 
 
 def full_duration(edit: Edit) -> float:
@@ -126,14 +128,17 @@ def full_duration(edit: Edit) -> float:
     covers only the start of the video and does not know how long the rest is.
     """
     limit = (edit.provenance.get("config") or {}).get("max_duration")
-    if isinstance(limit, (int, float)) and abs(edit.media.duration - limit) < 0.05:
+    frame = 1.0 / max(edit.media.analysis_fps, 1.0)  # the analysis may stop one frame late
+    if isinstance(limit, (int, float)) and abs(edit.media.duration - limit) < max(0.05, frame):
         raise RetentionError(f"the analysis stopped after {limit:g} s, so the length of the whole video is unknown: "
                              "give it with --duration, or analyze again with a higher --max-duration")
     return edit.media.duration
 
 
 def _csv_rows(data: bytes) -> list[list[str]]:
-    text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig").lstrip("\r\n")
+    if text[:4].lower() == "sep=":  # a line that tells Excel the delimiter
+        text = text.partition("\n")[2]
     first = text.partition("\n")[0]
     delimiter = max(",;\t", key=first.count)
     return [row for row in csv.reader(io.StringIO(text), delimiter=delimiter) if any(cell.strip() for cell in row)]
@@ -149,20 +154,24 @@ def _api_rows(text: str) -> list[list[str]]:
         raise RetentionError("not a YouTube Analytics API response with columnHeaders and rows") from exc
 
 
-def _from_zip(path: Path) -> tuple[str, list[list[str]]]:
+def _from_zip(path: Path, duration: float) -> Curve:
     """The curve over all viewers if the export has one, else the first file with a curve."""
+    curves, problems = [], []
     with zipfile.ZipFile(path) as archive:
-        names = sorted((n for n in archive.namelist() if n.lower().endswith(".csv")),
-                       key=lambda n: (Path(n).stem.lower() != "all", n))
-        for name in names:
-            rows = _csv_rows(archive.read(name))
-            if rows and any(_RETENTION.search(cell.strip()) for cell in rows[0]):
-                return f"{path.name}/{name}", rows
-        for name in names:  # headers in another language
-            rows = _csv_rows(archive.read(name))
-            if _looks_like_percent(rows):
-                return f"{path.name}/{name}", rows
-    raise RetentionError(f"{path.name}: no .csv file with an audience retention column in it")
+        for name in sorted((n for n in archive.namelist() if n.lower().endswith(".csv")),
+                           key=lambda n: (Path(n).stem.lower() != "all", n)):
+            try:
+                curves.append(_parse(_csv_rows(archive.read(name)), duration, f"{path.name}/{name}"))
+            except (RetentionError, *_UNREADABLE) as exc:
+                problems.append(f" ({name}: {exc})")
+    if not curves:
+        raise RetentionError("no .csv file with an audience retention column in it" + "".join(problems[:1]))
+    best, *others = curves
+    if others:
+        names = [Path(c.source).name for c in curves]
+        best = replace(best, warnings=(f"the export has {len(names)} curves: I read {names[0]}, not "
+                                       + ", ".join(names[1:]), *best.warnings))
+    return best
 
 
 def _number(cell: str) -> float:
@@ -175,27 +184,28 @@ def _number(cell: str) -> float:
 
 def _looks_like_percent(rows: Sequence[Sequence[str]]) -> bool:
     """Position in % and a retention, whatever the columns are called (the activity counts have four columns)."""
-    if len(rows[0]) not in (2, 3):
+    if not rows or len(rows[0]) not in (2, 3):
         return False
     positions = [_number(row[0]) for row in rows[1:] if len(row) > 1]
     return len(positions) >= MIN_POINTS and positions == sorted(positions) \
         and 0 <= positions[0] <= 1 and 95 <= positions[-1] <= 100
 
 
-def _parse(rows: Sequence[Sequence[str]],
-           duration: float) -> tuple[np.ndarray, np.ndarray, Optional[int], list[str]]:
+def _parse(rows: Sequence[Sequence[str]], duration: float, source: str) -> Curve:
     if len(rows) < 2:
         raise RetentionError("the file is empty")
     header, warnings = [cell.strip() for cell in rows[0]], []
     x = next((i for i, cell in enumerate(header) if _POSITION.search(cell)), None)
     y = next((i for i, cell in enumerate(header) if _RETENTION.search(cell) and i != x), None)
     if x is None or y is None:
-        if x is not None or y is not None or not _looks_like_percent(rows):
+        if not _looks_like_percent(rows):
             raise RetentionError("expected the columns 'Video position (%)' and 'Absolute audience retention (%)', "
-                                 f"or 'time' (seconds) and 'retention'; found {', '.join(header)}")
+                                 f"or 'time' (seconds) and 'retention'; found {_short(', '.join(header), 200)}")
         x, y = 0, 1
-        warnings.append(f"unknown column names, so I read '{header[0]}' as the position in % and "
+        warnings.append(f"unknown column names, so I read '{header[0]}' as the position and "
                         f"'{header[1]}' as the retention")
+    if any(cell.strip() for row in rows[1:] for cell in row[len(header):]):
+        raise RetentionError("a row has more cells than the header (decimal commas need ';' between the columns)")
     points = np.array([(_number(row[x]), _number(row[y])) for row in rows[1:] if len(row) > max(x, y)], float)
     points = points[np.isfinite(points).all(axis=1)] if points.size else points.reshape(0, 2)
     points = points[np.unique(points[:, 0], return_index=True)[1]]
@@ -203,35 +213,58 @@ def _parse(rows: Sequence[Sequence[str]],
         raise RetentionError(f"only {len(points)} points of a retention curve; {MIN_POINTS} are needed")
     position, values = points.T
 
-    if _SECONDS.search(header[x]) and "%" not in header[x]:
+    percent = "%" in header[x]
+    if _SECONDS.search(header[x]) and not percent:
         times = position
         if times[-1] > 1.1 * duration:
             warnings.append(f"the curve runs to {times[-1]:.1f} s but the video is {duration:.1f} s long")
-    elif "ratio" in header[x].lower():
-        times = (position - 0.5 * np.median(np.diff(position))) * duration  # each ratio is the end of its step
+    elif position[-1] > 100.0 or (_TIME_UNIT.search(header[x]) and not percent):
+        raise RetentionError(f"'{header[x]}' is not a position in %: call a column with seconds 'time'")
     else:
-        half = 0.0 if position[-1] >= 100 else 0.5 * float(np.median(np.diff(position)))  # 0..99 are steps, 0..100 points
-        times = (position + half) / 100.0 * duration
+        whole = 1.0 if position[-1] <= 1.0 else 100.0
+        # The API gives the end of each step, Studio its start (0..99); 0..100 are points.
+        shift = -0.5 if "ratio" in header[x].lower() else 0.5 if position[-1] < whole else 0.0
+        times = (position + shift * np.median(np.diff(position))) / whole * duration
     if values.max() > 5.0:  # percent; as a ratio that would be every viewer watching five times
         values = values / 100.0
+    if values.max() > 5.0:
+        raise RetentionError(f"the retention runs to {values.max():.0%}: it has to be a share of the viewers, "
+                             "not their number")
     if values.max() <= 0 or values.min() < 0:
         raise RetentionError("the retention values are not percentages or shares of viewers")
+    decimals = _decimals(100.0 * values)
+    views = _count_views(100.0 * values, decimals)
     grid = np.linspace(times[0], times[-1], len(times))  # even steps, whatever was missing
-    return grid, np.interp(grid, times, values), _count_views(100.0 * values), warnings
+    values = np.interp(grid, times, values)
+    many = len(grid) // 100
+    if many > 1:  # in finer steps too few viewers leave to see it
+        grid, values = (v[:len(v) // many * many].reshape(-1, many).mean(axis=1) for v in (grid, values))
+    return Curve(grid, values, source, views, tuple(warnings), 10.0 ** -decimals / 100.0)
 
 
-def _count_views(percent: np.ndarray) -> Optional[int]:
-    """The number of views ``N`` that makes every rounded percentage a whole number of viewers ``k / N``."""
-    decimals = next((d for d in range(5) if np.allclose(percent, percent.round(d), rtol=0, atol=1e-8)), None)
-    if decimals is None:
-        return None
-    n = np.arange(2, MAX_VIEWS + 1)
-    slack = 0.5 * 10.0 ** -decimals * n / 100.0 + 1e-6
-    telling = (2.0 * slack) ** len(percent) < 1e-9  # for larger N any curve would fit by accident
-    n, slack = n[telling], slack[telling, None]
-    viewers = percent * n[:, None] / 100.0
-    fits = (np.abs(viewers - viewers.round()) <= slack).all(axis=1)
-    return int(n[fits.argmax()]) if fits.any() else None
+def _decimals(percent: np.ndarray) -> int:
+    """How many decimals the percentages are rounded to; 9 if they are not."""
+    return next((d for d in range(9) if np.allclose(percent, percent.round(d), rtol=0, atol=1e-9)), 9)
+
+
+def _count_views(percent: np.ndarray, decimals: int) -> Optional[int]:
+    """The smallest number of views ``N`` that makes every rounded percentage a whole number of viewers ``k / N``.
+
+    None if that says little, because most percentages with so few decimals fit ``N``:
+    every whole one is close enough to some ``k / 80``.
+    """
+    seen = np.unique(percent)
+    possible = np.arange(0.0, 100.0, 10.0 ** -min(decimals, 3))
+
+    def fits(values: np.ndarray, n: np.ndarray) -> np.ndarray:
+        viewers = values * n / 100.0
+        return np.abs(viewers - viewers.round()) <= 0.5 * 10.0 ** -decimals * n / 100.0 + 1e-6
+
+    numbers = np.arange(2, min(MAX_VIEWS + 1, 100 * 10 ** decimals))  # from there on, everything fits
+    for n in numbers[fits(seen, numbers[:, None]).all(axis=1)].tolist():
+        if (fits(possible, n).mean() + 1e-6) ** len(seen) < 1e-4:
+            return n
+    return None
 
 
 # =========================================================================== the report
