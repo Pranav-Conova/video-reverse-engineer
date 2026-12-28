@@ -79,6 +79,9 @@ def download(url: str, out_dir: Union[str, Path] = DOWNLOAD_DIR) -> Path:
         "outtmpl": str(out_dir / "%(extractor)s_%(id)s.%(ext)s"),
         "restrictfilenames": True,
         "noplaylist": True,
+        # noplaylist only skips a playlist beside a video. A page or playlist URL
+        # is only a list, so limit the download itself to the first entry.
+        "playlist_items": "1",
         "quiet": True,
         "no_warnings": True,
         "noprogress": True,
