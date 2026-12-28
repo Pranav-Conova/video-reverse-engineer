@@ -582,7 +582,7 @@ def cmd_midi(args: argparse.Namespace, ui: _Ui) -> int:
     out = Path(args.output) if args.output else src.with_name(f"{_stem(src)}.mid")
     _check_output(out, [("edit", src)])
     try:
-        data = midi.to_midi(edit, title=_stem(src))
+        data = midi.to_midi(edit, title=_stem(src), steady=args.steady)
     except ValueError as exc:
         raise CliError(str(exc)) from exc
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -757,6 +757,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("midi", help="write an edit as MIDI: tempo, bars, sections and a note per decision")
     p.add_argument("file", help="edit file (.json or .edit)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
+    p.add_argument("--steady", action="store_true",
+                   help="one steady tempo, the one that fits the beats best, instead of following every beat")
     p.set_defaults(func=cmd_midi)
 
     p = sub.add_parser("fetch", help="download a video from a URL (needs yt-dlp)")

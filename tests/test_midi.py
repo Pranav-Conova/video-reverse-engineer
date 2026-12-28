@@ -158,6 +158,21 @@ def test_tempo_stays_within_what_music_programs_accept():
     assert file.times("cuts") == pytest.approx([0.77, 1.31, 2.6], abs=1e-3)
 
 
+@pytest.mark.parametrize("offset", [0.0, 0.05, 0.3, 0.46, 0.8])
+def test_steady_gives_one_tempo_and_keeps_the_times(offset):
+    """Beats of 0.5 s with up to 0.04 s of error, one of them not found."""
+    error = [0.0, 0.03, -0.04, 0.02, 0.0, -0.03, 0.04, -0.02, 0.01, -0.01, 0.0]
+    beats = [offset + 0.5 * i + e for i, e in enumerate(error) if i != 4]
+    edit = make_edit(beats, downbeats=[beats[1], beats[4], beats[8]], end=7.0)  # beats 1, 5 and 9
+    file = Reader(midi.to_midi(edit, steady=True))
+    *first, (tick, tempo) = file.tempi
+    assert tempo == pytest.approx(500_000, rel=0.01) and len(first) <= 1 and tick <= 2 * file.division
+    assert file.times("cuts") == pytest.approx([0.77, 1.31, 2.6], abs=1e-3)
+    bar = file.signatures[-1][0]
+    assert file.seconds(bar) % 2.0 == pytest.approx((offset + 0.5) % 2.0, abs=0.03)
+    assert len(Reader(midi.to_midi(edit)).tempi) > 5
+
+
 def test_bars_have_the_meter_of_the_music():
     edit = make_edit(UNEVEN, downbeats=UNEVEN[1::3])
     edit.music.meter = 3
@@ -214,10 +229,10 @@ def test_every_kind_of_effect_and_transition_has_a_sound():
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name[:19])
 def test_real_edits(path):
     edit = Edit.load(path)
-    file = Reader(midi.to_midi(edit))
-    for name, notes in midi.midi_notes(edit).items():
-        times = file.times(name)
-        assert all(min(abs(note.start - t) for t in times) < 1e-3 for note in notes), name
+    for file in (Reader(midi.to_midi(edit, steady=True)), Reader(midi.to_midi(edit))):
+        for name, notes in midi.midi_notes(edit).items():
+            times = file.times(name)
+            assert all(min(abs(note.start - t) for t in times) < 1e-3 for note in notes), name
     first = file.signatures[-1][0]  # tick of the first full bar
     bars = [file.seconds(first + 4 * k * file.division) for k in range(80)]
     half_a_beat = 30.0 / edit.music.bpm  # a first beat before this is moved to the start
@@ -238,6 +253,8 @@ def test_cli(tmp_path, capsys):
     assert Reader((tmp_path / "клип.mid").read_bytes()).name == "????"
     assert main(["midi", str(make_edit().save(tmp_path / "b.edit.json")), "-o", str(tmp_path / "new" / "b.mid")]) == 0
     assert "hasnobeats" in unwrapped(capsys.readouterr().err) and (tmp_path / "new" / "b.mid").is_file()
+    assert main(["midi", str(file), "--steady", "-o", str(tmp_path / "steady.mid")]) == 0
+    assert len(Reader((tmp_path / "steady.mid").read_bytes()).tempi) <= 2
 
 
 def test_cli_errors(tmp_path, capsys):

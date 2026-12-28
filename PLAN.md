@@ -53,7 +53,7 @@ in the module docstring of `nodes.py` and are binding for all modules.
 | pipeline | `pipeline.py`, `fetch.py` | `analyze(source, config=None, progress=None) -> AnalysisResult`; `download(url, out_dir) -> Path` |
 | cli | `cli.py`, `__main__.py` | `editast analyze | show | render | fit | bench | compare | schema | fetch | batch` |
 | language | `lang/printer.py`, `lang/parser.py` | `to_dsl(edit, compact=False) -> str`; `parse_dsl(text) -> Edit` (lossless round trip) |
-| midi | `midi.py` | `to_midi(edit, title='') -> bytes`; `midi_notes(edit) -> dict[track, list[Note]]` |
+| midi | `midi.py` | `to_midi(edit, title='', steady=False) -> bytes`; `midi_notes(edit) -> dict[track, list[Note]]` |
 | reports | `report/html.py`, `report/tree.py` | `write_report(edit, path, ctx=None, signals=None) -> Path`; `build_tree(edit)`, `print_tree(edit, console=None)`, `summary_text(edit) -> str` |
 | render | `render/compiler.py`, `render/sources.py` | `render_edit(edit, sources, out_path, music=None, size=None, fps=None, progress=None, music_start=0.0) -> Path`; `retime_edit(edit, bpm, offset=0.0) -> Edit`; `warp_edit(edit, warp, k) -> Edit`; `VideoClipSource`, `SyntheticSource` |
 | fit | `fit.py` | `analyze_song(path) -> Song`; `fit_edit(template, song, name='') -> Fit`; `best_fit(templates, song) -> list[Fit]`; `BeatClock`, `song_window(music, start, duration)` |

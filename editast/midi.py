@@ -3,13 +3,14 @@
 Composers who score to picture first build a tempo map and put markers on the cuts. The AST already
 holds both, so every music program that opens MIDI files can start from it:
 
-* the tempo follows the beats of the edit one by one, and the bars start on its downbeats;
+* the tempo follows the beats of the edit one by one, or is the steady tempo that fits them best
+  (``steady=True``), and the bars start on its downbeats;
 * markers name the sections and the drops;
 * every decision is a note on the General MIDI drum channel, on one track per kind of decision:
   ``cuts``, ``transitions``, ``effects`` (as long as the effect lasts), ``text`` and ``drops``.
 
 Press play to hear the rhythm of the edit, then write your own track on top. The notes are where the
-decisions are, to within a millisecond, also when the beats of the edit are uneven.
+decisions are, to within a millisecond, whatever the tempo does.
 
 A MIDI file starts on a beat, but a video rarely does. When the first beat comes less than half a beat
 after the start, the grid begins at the start instead and that beat is a little longer. Otherwise the
@@ -23,7 +24,9 @@ from __future__ import annotations
 
 import bisect
 import struct
-from statistics import median
+from collections import Counter
+from itertools import accumulate
+from statistics import linear_regression, median
 from typing import NamedTuple, Optional
 
 from editast.ast.nodes import Edit
@@ -77,15 +80,18 @@ def midi_notes(edit: Edit) -> dict[str, list[Note]]:
 
 
 class _Grid:
-    """Converts seconds to ticks: every beat of the edit is a quarter note."""
+    """Converts seconds to ticks: every beat of the edit (``steady``: the even beats closest to them) is a quarter note."""
 
-    def __init__(self, edit: Edit) -> None:
+    def __init__(self, edit: Edit, steady: bool = False) -> None:
         music = edit.music
         beats = _usable_beats(music.beats) if music is not None else []
         self.period = median(b - a for a, b in zip(beats, beats[1:])) if len(beats) > 1 else \
             60.0 / (music.bpm if music is not None and music.bpm else 120.0)
         low, high = TEMPO_LIMITS
         self.period = min(max(self.period, 60.0 / high), 60.0 / low)
+        if steady and len(beats) > 2:
+            beats = _even_beats(beats, self.period)
+            self.period = beats[1] - beats[0]
         self.times, self.ticks = [0.0], [0]
         for i, time in enumerate(beats):
             quarters = round((time - self.times[-1]) / self.period)  # more than one: beats were not found here
@@ -94,9 +100,10 @@ class _Grid:
                 self.ticks.append(self.ticks[-1] + max(quarters, 1) * TICKS)
         self.times.append(self.times[-1] + self.period)  # from here on, the usual tempo
         self.ticks.append(self.ticks[-1] + TICKS)
-        first_bar = self.tick(music.downbeats[0]) if music is not None and music.downbeats and beats else 0
         self.meter = min(max(1, music.meter), 32) if music is not None else 4  # quarter notes per bar
-        self.pickup = round(first_bar / TICKS) % self.meter  # quarter notes before the first full bar
+        downbeats = music.downbeats if music is not None and beats else []
+        first_bar = Counter(round(self.tick(time) / TICKS) % self.meter for time in downbeats).most_common(1)
+        self.pickup = first_bar[0][0] if first_bar else 0  # quarter notes before the first full bar
 
     def tick(self, time: float) -> int:
         i = min(max(bisect.bisect_right(self.times, time) - 1, 0), len(self.times) - 2)
@@ -122,14 +129,25 @@ def _usable_beats(beats: list[float]) -> list[float]:
     return out
 
 
+def _even_beats(beats: list[float], period: float) -> list[float]:
+    """The evenly spaced beats that fit ``beats``, which are about ``period`` seconds apart, best."""
+    numbers = list(accumulate((max(1, round((b - a) / period)) for a, b in zip(beats, beats[1:])), initial=0))
+    slope, start = linear_regression(numbers, beats)
+    return [start + slope * n for n in range(numbers[-1] + 1)]
+
+
 # --------------------------------------------------------------------------- file
 
 
-def to_midi(edit: Edit, title: str = "") -> bytes:
-    """``edit`` as a standard MIDI file (format 1). Raises ``ValueError`` for an edit without shots."""
+def to_midi(edit: Edit, title: str = "", steady: bool = False) -> bytes:
+    """``edit`` as a standard MIDI file (format 1). Raises ``ValueError`` for an edit without shots.
+
+    ``steady`` gives it one tempo instead of one that follows every beat: easier to play and to
+    loop to, but the grid is only near the beats of the edit. The notes keep their times.
+    """
     if not edit.shots():
         raise ValueError("the edit has no shots to export")
-    grid = _Grid(edit)
+    grid = _Grid(edit, steady)
     head = [(0, _meta(0x03, _latin(title or "edit")))]
     if grid.pickup:
         head += [(0, _signature(grid.pickup)), (grid.pickup * TICKS, _signature(grid.meter))]
