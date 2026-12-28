@@ -154,6 +154,7 @@ editast compare a.edit.json b.edit.json             # structural similarity of t
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
 editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
 editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f edl for Premiere)
+editast midi out/clip/clip.edit.json                # -> clip.mid: tempo, bars and every cut, to write music that fits
 editast bench --n 5                 # score the analyzers on synthetic ground truth
 editast schema -o edit.schema.json  # JSON Schema of the Edit AST
 ```
@@ -340,6 +341,10 @@ Yes. The audio analyzer measures tempo (BPM), beats, downbeats, onsets, drops an
 ### How do I copy a video edit and use it with my own footage and music?
 
 Analyze the edit, then render it with your clips: `editast render viral.edit.json --clips my_footage/ --music my_song.mp3 --fit -o mine.mp4`. `--fit` moves every cut and effect onto your song's beats and lines up the drops. To choose which edit suits a song, run `editast fit my_song.mp3 <folder of edits>`.
+
+### How do I make my own music for an edit?
+
+`editast midi viral.edit.json` writes the edit as a MIDI file that music programs can open: the tempo and bars follow the beats of the edit, markers name its sections and the drop, and every cut, transition, effect and text is a drum hit at its exact time. Write a track that hits the same moments, then put it under your version with `editast render viral.edit.json --clips my_footage/ --music my_track.wav -o mine.mp4`.
 
 ### Can I make a CapCut-style template from any video?
 
