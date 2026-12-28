@@ -211,3 +211,81 @@ def test_cli_export(tmp_path, capsys):
     empty = tmp_path / "empty.edit.json"
     Edit().save(empty)
     assert main(["export", str(empty)]) == 1
+
+
+def _media_srcs(xml):
+    root = ET.fromstring(xml)
+    return {
+        asset.get("name"): asset.find("media-rep").get("src")
+        for asset in root.findall("resources/asset")
+    }
+
+
+def test_clip_mapping_replaces_placeholder_and_keeps_unmapped_groups(tmp_path):
+    edit = _edit()
+    mapped = tmp_path / "footage" / "drift.mp4"
+    xml = to_fcpxml(edit, media_dir=tmp_path, clips={"A": mapped})
+    srcs = _media_srcs(xml)
+    assert srcs["A"].endswith("/footage/drift.mp4")
+    assert srcs["B"].endswith("/B.mov")
+    assert "drift.mp4" in srcs["A"]
+
+    edl = to_edl(edit, clips={"A": mapped})
+    names = [line for line in edl.splitlines() if line.startswith("* FROM CLIP NAME:")]
+    assert names.count("* FROM CLIP NAME: drift.mp4") == 2
+    assert "* FROM CLIP NAME: B.mov" in names
+    assert "* FROM CLIP NAME: A.mov" not in names
+
+
+def test_unknown_clip_group_is_an_error():
+    edit = _edit()
+    with pytest.raises(ExportError, match="unknown source group Z"):
+        to_fcpxml(edit, clips={"Z": Path("x.mp4")})
+    with pytest.raises(ExportError, match="unknown source group Z"):
+        to_edl(edit, clips={"Z": Path("x.mp4")})
+
+
+def test_cli_export_clip_option(tmp_path, capsys):
+    src = tmp_path / "clip.edit.json"
+    _edit().save(src)
+    mapped = tmp_path / "footage" / "drift.mp4"
+    out = tmp_path / "clip.fcpxml"
+    assert main(["export", str(src), "--clip", f"A={mapped}"]) == 0
+    srcs = _media_srcs(out.read_text(encoding="utf-8"))
+    assert srcs["A"].endswith("/footage/drift.mp4")
+    assert srcs["B"].endswith("/B.mov")
+
+    edl = tmp_path / "clip.edl"
+    assert main(["export", str(src), "-f", "edl", "-o", str(edl),
+                 "--clip", f"A={mapped}", "--clip", "B=footage/onboard.mov"]) == 0
+    text = edl.read_text(encoding="utf-8")
+    assert "* FROM CLIP NAME: drift.mp4" in text
+    assert "* FROM CLIP NAME: onboard.mov" in text
+    assert "* FROM CLIP NAME: A.mov" not in text
+
+    assert main(["export", str(src), "--clip", "Z=x.mp4"]) == 1
+    assert "unknown source group Z" in capsys.readouterr().err
+    assert main(["export", str(src), "--clip", "A"]) == 1
+    assert "GROUP=PATH" in capsys.readouterr().err
+
+
+def test_cli_export_clip_messages(tmp_path, capsys):
+    src = tmp_path / "clip.edit.json"
+    _edit().save(src)
+    a, b = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    a.touch()
+    b.touch()
+
+    assert main(["export", str(src), "--clip", f"A={a}"]) == 0
+    err = capsys.readouterr().err
+    assert "B.mov" in err and "A.mov" not in err
+    assert "warning" not in err
+
+    assert main(["export", str(src), "--clip", f"A={a}", "--clip", f"B={b}"]) == 0
+    assert "relink" not in capsys.readouterr().err
+
+    assert main(["export", str(src), "--clip", "A=missing.mp4"]) == 0
+    assert "missing.mp4 does not exist" in " ".join(capsys.readouterr().err.split())
+
+    assert main(["export", str(src), "--clip", f"A={a}", "--clip", f"A={b}"]) == 1
+    assert "more than once" in capsys.readouterr().err
