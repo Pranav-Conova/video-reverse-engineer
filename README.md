@@ -152,8 +152,8 @@ editast show out/clip/clip.edit.json --format tree   # tree | dsl | compact | js
 editast batch videos/ -o out/batch  # what do many viral edits have in common?
 editast compare a.edit.json b.edit.json             # structural similarity of two edits
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
-editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
 editast shotlist out/clip/clip.edit.json            # what to film to remake it: footage, camera and text per clip
+editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
 editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f edl for Premiere)
 editast bench --n 5                 # score the analyzers on synthetic ground truth
 editast schema -o edit.schema.json  # JSON Schema of the Edit AST
