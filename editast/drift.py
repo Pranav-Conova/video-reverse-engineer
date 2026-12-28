@@ -56,8 +56,11 @@ times (every possible split when there are few), and
 
 **Candidate.** :func:`compare_cohorts` can also place one edit against the recent
 cohort. Its ``saturation`` is its mean :func:`~editast.bench.evaluate.similarity`
-to the three most similar recent videos and its ``novelty`` is one minus that.
-The verdict compares it with how close the recent videos are to each other.
+to the three most similar recent videos and its ``novelty`` is one minus that. With
+at least :data:`SMALL_COHORT` recent videos, a saturation of :data:`LOOKALIKE` or
+more is ``saturated``. Else, with at least :data:`MIN_PEERS`, the candidate and the
+recent videos are scored as one pool, and it is ``novel`` or ``saturated`` when it is
+among the :data:`EXTREME` of the pool with the lowest or highest saturation.
 
 The result is a :class:`DriftReport`; its fields are the keys of ``drift.json``.
 """
@@ -98,6 +101,8 @@ RISE = 0.2  # ... when it rose by at least this much
 SPREAD_P = 0.05  # evidence needed to call a change convergence
 LOOKALIKE = 0.8  # similarity of two takes on one edit; unrelated edits of a niche are near 0.6
 NEIGHBOURS = 3  # recent videos a candidate is compared with
+EXTREME = 0.1  # part of the pool, at either end, that is novel or saturated
+MIN_PEERS = 9  # recent videos needed to rank a candidate: in a pool of 10, any video is at one end 1 time in 10
 HABITS = {"has_music": "have music with a beat", "has_drop": "have a drop"}  # counted next to the inferred patterns
 _NONE = "none"  # the mix of a video without any transition / effect
 _EPS = 1e-9
@@ -198,7 +203,8 @@ class CandidateNumber(_Model):
     value: float
     recent_median: float
     percentile: float = Field(description="share of the recent videos below this value (ties count half)")
-    unusual: bool = Field(description="more than 1.5 interquartile ranges outside the middle half of the recent videos")
+    unusual: bool = Field(description="known for 5 or more recent videos, more than 1.5 interquartile ranges outside "
+                                      "their middle half, and at least 5% (3 points for a share) off their median")
 
 
 class CandidateKind(_Model):
@@ -214,7 +220,8 @@ class Candidate(_Model):
     novelty: float = Field(description="1 - saturation")
     crowding: Optional[float] = Field(description="share of the recent videos that are less similar to their own "
                                                   "nearest neighbours than the candidate is to its (ties count half)")
-    peer_novelty: Optional[Quartiles] = Field(description="novelty of the recent videos against each other")
+    peer_novelty: Optional[Quartiles] = Field(description="novelty of the recent videos, scored in the same way with "
+                                                          "the candidate as one of their possible neighbours")
     nearest: list[Neighbour]
     numbers: list[CandidateNumber]
     kinds: list[CandidateKind]
@@ -796,9 +803,14 @@ def summary_lines(report: DriftReport) -> list[str]:
 def candidate_lines(c: Candidate, n_recent: int) -> list[str]:
     """The verdict on a candidate and what sets it apart from (or makes it blend into) the recent videos."""
     lines = [f"candidate {c.video}: {c.verdict}, novelty {c.novelty:.2f}, saturation {c.saturation:.2f}"]
+    if c.verdict == "inconclusive":
+        lines.append(f"- a verdict needs {MIN_PEERS} recent videos, or {SMALL_COHORT} for a look-alike "
+                     f"(saturation {LOOKALIKE:.2f} or more)")
+    elif c.saturation >= LOOKALIKE:
+        lines.append(f"- a look-alike: saturation {LOOKALIKE:.2f} or more is always called saturated")
     if c.peer_novelty is not None:
-        lines.append(f"- the recent videos score novelty {c.peer_novelty.q1:.2f} to {c.peer_novelty.q3:.2f} "
-                     "against each other (middle half)")
+        lines.append(f"- scored in the same way, the recent videos have novelty {c.peer_novelty.q1:.2f} to "
+                     f"{c.peer_novelty.q3:.2f} (middle half)")
     lines.append("- closest: " + ", ".join(f"{near.video} ({near.similarity:.2f})" for near in c.nearest))
     if n_recent < SMALL_COHORT:
         return lines
@@ -855,14 +867,17 @@ def _score_candidate(candidate: NamedEdit, recent: Sequence[NamedEdit], fb: Sequ
     signature = edit_signature(edit)
     sims = np.array([signature_similarity(signature, edit_signature(e)) for _, e in recent])
     saturation = _nearest_mean(sims)
-    peers = np.array([_nearest_mean(np.delete(row, i)) for i, row in enumerate(similar)]) if n > 1 else np.zeros(0)
+    # One pool: every recent video, like the candidate, finds its neighbours among all the others.
+    pool = np.column_stack([similar, sims])
+    peers = np.array([_nearest_mean(np.delete(row, i)) for i, row in enumerate(pool)]) if n > 1 else np.zeros(0)
     crowding = _percentile(saturation, peers) if peers.size else None
-    if saturation >= LOOKALIKE:
-        verdict: Verdict = "saturated"
-    elif crowding is None or n < SMALL_COHORT:
-        verdict = "inconclusive"
-    else:
-        verdict = "novel" if crowding <= 0.1 + _EPS else "saturated" if crowding >= 0.9 - _EPS else "typical"
+    verdict: Verdict = "inconclusive"
+    if n >= SMALL_COHORT and saturation >= LOOKALIKE:
+        verdict = "saturated"
+    elif n >= MIN_PEERS and crowding is not None:
+        above, tied = int(np.sum(peers > saturation + _EPS)), int(np.sum(np.abs(peers - saturation) <= _EPS))
+        edge = EXTREME * (n + 1) + _EPS  # a copy of one recent video ties with it and shares its place
+        verdict = "saturated" if above + max(tied, 1) <= edge else "novel" if n - above + 1 <= edge else "typical"
 
     own = edit_features(edit)
     numbers = []
@@ -873,7 +888,10 @@ def _score_candidate(candidate: NamedEdit, recent: Sequence[NamedEdit], fb: Sequ
             numbers.append(CandidateNumber(
                 key=metric.key, label=metric.label, unit=metric.unit, value=_round(value), recent_median=_round(median),
                 percentile=_round(_percentile(value, known)),
-                unusual=bool(max(q1 - value, value - q3) > 1.5 * (q3 - q1) + _EPS),  # Tukey's outlier rule
+                # Tukey's outlier rule, for a gap that is noticeable and a median that is not just a few videos.
+                unusual=bool(known.size >= SMALL_COHORT and max(q1 - value, value - q3) > 1.5 * (q3 - q1) + _EPS
+                             and not _small(_size(abs(value - median), known, np.array([value]), metric.unit),
+                                            metric.unit)),
             ))
     kinds = [CandidateKind(feature=key, name=kind, recent_videos=_round(np.mean([kind in f.kinds(key) for f in fb])))
              for key in (*MIXES, "patterns") for kind in sorted(own.kinds(key))]

@@ -370,7 +370,7 @@ def test_candidate_that_copies_the_format_is_saturated():
 
 def test_candidate_with_another_grammar_is_novel():
     odd = make_edit("odd", [0.3] * 40, ("spin",), drop=2.0, effects=(Pan,), rules=("speed_ramp_on_beat",))
-    report = compare_cohorts(cohort("b", 8, seed=2), cohort("r", 8, seed=1), ("odd", odd))
+    report = compare_cohorts(cohort("b", 8, seed=2), cohort("r", 9, seed=1), ("odd", odd))
     c = report.candidate
     assert c.verdict == "novel" and c.novelty > 0.5 and c.crowding == 0.0
     assert c.novelty > c.peer_novelty.q3
@@ -399,11 +399,67 @@ def test_candidate_against_a_few_videos_gets_no_verdict():
         compare_cohorts(cohort("b", 5, seed=2), cohort("r", 5, seed=1), ("blank", Edit()))
 
 
+def test_candidate_and_recent_videos_are_ranked_in_one_pool():
+    """Any of 10 like videos is at one end of the pool 1 time in 10, so an ordinary one is rarely called special."""
+    files = [(path.name, Edit.load(path)) for path in sorted(EXAMPLES.glob("*.edit.json"))]
+    verdicts = [compare_cohorts(files[:1], files[:i] + files[i + 1:], files[i]).candidate.verdict for i in range(10)]
+    assert sorted(verdicts) == ["novel"] + ["saturated"] + ["typical"] * 8
+    report = compare_cohorts(files[:1], files[1:9], files[9])  # 8 recent videos cannot be ranked
+    assert report.candidate.verdict == "inconclusive" and report.candidate.saturation < drift.LOOKALIKE
+    text = "\n".join(drift.summary_lines(report))
+    assert "a verdict needs 9 recent videos, or 5 for a look-alike (saturation 0.80 or more)" in text
+
+
+def test_a_renamed_copy_of_one_recent_video_is_saturated():
+    files = [(path.name, Edit.load(path)) for path in sorted(EXAMPLES.glob("*.edit.json"))]
+    copy = files[0][1].model_copy(deep=True)
+    copy.media.source = "my_copy.mp4"
+    c = compare_cohorts(files[:1], files, ("copy", copy)).candidate
+    assert c.nearest[0].similarity == 1.0 and c.saturation < drift.LOOKALIKE  # the other two are far away
+    assert c.verdict == "saturated"  # it ties with its original at the top of the pool
+
+
+def test_a_pool_where_all_score_the_same_has_no_extreme(monkeypatch):
+    monkeypatch.setattr(drift, "signature_similarity", lambda a, b: 0.5)
+    videos = cohort("v", 10, seed=1)
+    assert compare_cohorts(videos, videos, cohort("mine", 1, seed=2)[0]).candidate.verdict == "typical"
+
+
+def test_a_look_alike_needs_five_recent_videos():
+    twin = cohort("mine", 1, seed=9)[0]
+    for n, verdict in ((1, "inconclusive"), (4, "inconclusive"), (5, "saturated")):
+        report = compare_cohorts(cohort("b", 5, seed=2), cohort("r", n, seed=1), twin)
+        assert report.candidate.verdict == verdict and report.candidate.saturation > drift.LOOKALIKE
+    assert "saturation 0.80 or more is always called saturated" in "\n".join(drift.summary_lines(report))
+
+
+def test_unusual_needs_enough_videos_and_a_noticeable_gap():
+    recent = cohort("r", 8, seed=1)
+    for _, edit in recent[1:]:
+        edit.music.drops = []
+    for _, edit in recent:  # all of them cut on every beat
+        for shot in edit.shots():
+            shot.on_beat = True
+    mine = cohort("mine", 1, seed=9)[0]
+    for i, shot in enumerate(mine[1].shots()):
+        shot.on_beat = i != 3
+    report = compare_cohorts(cohort("b", 8, seed=2), recent, mine)
+    numbers = {x.key: x for x in report.candidate.numbers}
+    before_drop = numbers["cut_rate_before_drop"]  # known for one recent video
+    assert before_drop.value != before_drop.recent_median and not before_drop.unusual
+    assert numbers["cuts_on_beat"].unusual  # 95% where all others have 100%: 5 points
+    mine[1].shots()[3].on_beat = True
+    for shot in recent[0][1].shots()[1:2]:
+        shot.on_beat = False
+    assert not {x.key: x for x in compare_cohorts(cohort("b", 8, seed=2), recent, mine).candidate.numbers}[
+        "cuts_on_beat"].unusual
+
+
 # --------------------------------------------------------------------------- HTML
 
 
 def test_html_report_draws_every_video_and_loads_nothing(tmp_path):
-    old, new = cohort("old", 6, seed=1), cohort("new", 6, seed=2, opening=2.0, shot=0.5, kinds=("cut", "whip"))
+    old, new = cohort("old", 6, seed=1), cohort("new", 9, seed=2, opening=2.0, shot=0.5, kinds=("cut", "whip"))
     odd = make_edit("odd", [0.3] * 40, ("spin",), effects=(Pan,))
     report = compare_cohorts([("<b>&one", old[0][1]), *old[1:]], new, ("odd", odd))
     page = write_drift_report(report, tmp_path / "sub" / "drift.report.html").read_text(encoding="utf-8")
@@ -439,7 +495,7 @@ def unwrapped(text: str) -> str:
 
 def test_cli_drift_writes_a_report(tmp_path, capsys):
     old = save(tmp_path / "old", cohort("old", 8, seed=1))
-    save(tmp_path / "new", cohort("new", 8, seed=2, opening=2.0, shot=0.5, kinds=("cut", "cut", "whip")))
+    save(tmp_path / "new", cohort("new", 9, seed=2, opening=2.0, shot=0.5, kinds=("cut", "cut", "whip")))
     (tmp_path / "new" / "broken.edit.json").write_text("{not json", encoding="utf-8")
     (tmp_path / "new" / "notes.txt").write_text("not an edit", encoding="utf-8")
     candidate = make_edit("mine", [0.3] * 40, ("spin",), effects=(Pan,)).save(tmp_path / "mine.edit.json")
@@ -447,14 +503,14 @@ def test_cli_drift_writes_a_report(tmp_path, capsys):
     assert main(["drift", "--baseline", str(old), "--recent", str(tmp_path / "new" / "*"),
                  "--candidate", str(candidate), "-o", str(out)]) == 0
     captured = capsys.readouterr()
-    assert "format drift: 8 baseline vs 8 recent video(s)" in captured.out
+    assert "format drift: 8 baseline vs 9 recent video(s)" in captured.out
     assert "transitions: whip" in captured.out and "+30 pts" in captured.out and "overall: drifting" in captured.out
     assert "candidate mine: novel" in captured.out and "drift.json" in unwrapped(captured.out)
     assert "skipped" in captured.err and "broken.edit.json" in unwrapped(captured.err)
 
     text = (out / "drift.json").read_text(encoding="utf-8")
     report = DriftReport.model_validate_json(text)
-    assert report.recent.n == 8 and report.candidate.video == "mine" and "whip" in text
+    assert report.recent.n == 9 and report.candidate.video == "mine" and "whip" in text
     assert "broken.edit.json" in report.warnings[0]
     assert json.loads(text)["overall"]["status"] == "drifting"
     assert "candidate mine" in (out / "drift.report.html").read_text(encoding="utf-8")
