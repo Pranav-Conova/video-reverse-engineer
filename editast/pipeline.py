@@ -285,11 +285,13 @@ _PHRASES = {
 }
 
 
-def _pattern_key(rule: str, params: dict[str, Any]) -> str:
+def pattern_key(rule: str, params: dict[str, Any]) -> str:
+    """Name a pattern is counted under across videos, e.g. ``cut_every_n_beats[n=1]``."""
     return f"{rule}[n={params['n']:g}]" if rule == "cut_every_n_beats" and "n" in params else rule
 
 
-def _phrase(key: str) -> str:
+def pattern_phrase(key: str) -> str:
+    """What the videos with this pattern do, to complete a sentence such as "7/10 videos ..."."""
     rule, _, variant = key.partition("[")
     if rule == "cut_every_n_beats" and variant.startswith("n="):
         return _PHRASES[rule].format(beats=beats_phrase(float(variant[2:-1])))
@@ -326,7 +328,7 @@ def summarize_edits(edits: Sequence[tuple[str, Edit]], common_fraction: float = 
         structures[roles] = structures.get(roles, 0) + 1
         best: dict[str, float] = {}
         for pat in edit.patterns:
-            key = _pattern_key(pat.rule, pat.params)
+            key = pattern_key(pat.rule, pat.params)
             best[key] = max(best.get(key, 0.0), pat.support)
         for key, support in best.items():
             pattern_hits.setdefault(key, []).append(support)
@@ -343,7 +345,7 @@ def summarize_edits(edits: Sequence[tuple[str, Edit]], common_fraction: float = 
 
     stats = {f: _describe([v[f] for v in videos if v[f] is not None]) for f in ("duration", "bpm", *_STAT_FIELDS)}
     patterns = {k: {"videos": len(v), "fraction": round(len(v) / n, 4), "mean_support": round(statistics.fmean(v), 4),
-                    "phrase": _phrase(k)}
+                    "phrase": pattern_phrase(k)}
                 for k, v in sorted(pattern_hits.items(), key=lambda kv: (-len(kv[1]), kv[0]))}
 
     def usage(table: dict[str, list[int]]) -> dict[str, dict[str, float]]:
