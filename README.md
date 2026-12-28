@@ -182,12 +182,13 @@ editast render out/fit/my_song.<best>.edit.json --clips my_footage/ --music my_s
 editast export out/viral/viral.edit.json                 # FCPXML: clips, dissolves, markers on beats and the drop
 editast export out/viral/viral.edit.json -f edl          # CMX 3600 EDL: cuts only, opens almost anywhere
 editast export out/viral/viral.edit.json -f edl --drop-frame  # drop-frame timecode at 29.97 or 59.94 fps
+editast export out/viral/viral.edit.json -f otio         # OpenTimelineIO: the same content as the FCPXML
 editast export out/viral/viral.edit.json --clip A=footage/drift.mp4 --clip B=footage/onboard.mov  # link your own clips
 ```
 
 Every shot becomes a clip on the timeline. Its source is an offline placeholder named after the shot's source group (`A.mov`, `B.mov` ...): shots that look like the same footage share a placeholder. Relink the placeholders to your own clips, or name them up front with `--clip GROUP=PATH`, and the edit becomes a template you can finish by hand. Relink them all to the original video and the timeline replays the original edit, because each clip starts at the shot's time in that video. Your own clips must be at least as long as the original video for that to line up; otherwise slip each clip after relinking.
 
-Section starts (hook, build, drop) and the drop are chapter markers. Beats and styled transitions (whip, zoom, spin ...) are markers, so you can rebuild them in your editor. Dissolves and fades become cross-dissolves.
+Section starts (hook, build, drop) and the drop are chapter markers. Beats and styled transitions (whip, zoom, spin ...) are markers, so you can rebuild them in your editor. Dissolves and fades become cross-dissolves. **OpenTimelineIO** (`-f otio`) has the same content; according to their release notes and announcements, DaVinci Resolve 18.5+, Avid Media Composer 2025.6+, Kdenlive 25.04+ and recent versions of Premiere Pro import it. It has no field for the frame size, so create a project in the video's size first. Kdenlive does not ask for missing files on import, so name all your clips with `--clip` there.
 
 In DaVinci Resolve use **File > Import > Timeline**. Final Cut Pro opens the FCPXML directly. Premiere Pro cannot read FCPXML: import the EDL with **File > Import**.
 

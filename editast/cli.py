@@ -717,8 +717,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("export", help="write an edit as an FCPXML or EDL timeline (Resolve, Premiere, Final Cut)")
     p.add_argument("file", help="edit file (.json or .edit)")
-    p.add_argument("--format", "-f", choices=("fcpxml", "edl"), default="fcpxml",
-                   help="fcpxml: clips, dissolves and markers; edl: CMX 3600, cuts only (default fcpxml)")
+    p.add_argument("--format", "-f", choices=("fcpxml", "otio", "edl"), default="fcpxml",
+                   help="fcpxml: clips, dissolves and markers; otio: the same, with the same options, as "
+                        "OpenTimelineIO; edl: CMX 3600, cuts only (default fcpxml)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
     p.add_argument("--fps", type=_positive_float, metavar="F", help="timeline frame rate (default: the source's)")
     p.add_argument("--drop-frame", action="store_true", help="EDL: use drop-frame timecode at 29.97 or 59.94 fps")
