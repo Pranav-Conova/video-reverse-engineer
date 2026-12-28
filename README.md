@@ -149,6 +149,7 @@ Per-video tables and frame-by-frame accuracy notes: [examples/youtube-car-edits]
 editast analyze clip.mp4            # -> out/clip/clip.edit.json, clip.edit, clip.report.html
 editast analyze "https://..."       # any URL yt-dlp supports: YouTube, TikTok, Instagram ...
 editast show out/clip/clip.edit.json --format tree   # tree | dsl | compact | json | summary
+editast flashcheck remix.mp4        # does it flash faster than the photosensitivity limits allow?
 editast batch videos/ -o out/batch  # what do many viral edits have in common?
 editast compare a.edit.json b.edit.json             # structural similarity of two edits
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
@@ -175,6 +176,24 @@ Not sure which edit suits your song? Give `fit` a folder of analysed edits and i
 editast fit my_song.mp3 examples/youtube-car-edits -o out/fit
 editast render out/fit/my_song.<best>.edit.json --clips my_footage/ --music my_song.mp3 --music-start <S> -o mine.mp4
 ```
+
+### ⚡ Check an edit for unsafe flashing
+
+Fast flashing can trigger seizures in people with photosensitive epilepsy, and 7 of the 10 viral car edits above use flash frames. Check a video before you publish it:
+
+```bash
+editast flashcheck party.mp4 --edit party.edit.json -o out/
+```
+
+```text
+party.mp4: 8.0 s, 240 frames at 30 fps
+over the limit: 5 flashes in the second from 3.97 s (3 are allowed)
+- 3.97-5.00 s: up to 5 flashes a second over 100% of the frame (general); in the edit: 5 flash transitions (t3, t4, t5, t6, t7), 1 cut (t8)
+```
+
+It measures every frame against the limits of [WCAG 2.2](https://www.w3.org/TR/WCAG22/#dfn-general-flash-and-red-flash-thresholds) and [ITU-R BT.1702](https://www.itu.int/rec/R-REC-BT.1702-3-202311-I): more than three flashes, or red flashes, in any one second over more than a quarter of the frame. With `--edit` it names the cuts, flashes and inverts behind each one, so you know what to slow down or soften. The exit code is 1 when the video is over the limit, so a publishing script can stop there. `-o` also writes `party.flashes.json`.
+
+This is a screening aid, not a certified test such as Harding FPA. "No flashing above the limits found" does not mean that a video is harmless for everyone: stripes and HDR are not checked, and on a large screen a smaller flashing area can already be too much.
 
 ### 🎬 Open the edit in DaVinci Resolve, Premiere or Final Cut
 

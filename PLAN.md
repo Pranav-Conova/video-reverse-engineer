@@ -55,6 +55,7 @@ in the module docstring of `nodes.py` and are binding for all modules.
 | language | `lang/printer.py`, `lang/parser.py` | `to_dsl(edit, compact=False) -> str`; `parse_dsl(text) -> Edit` (lossless round trip) |
 | reports | `report/html.py`, `report/tree.py` | `write_report(edit, path, ctx=None, signals=None) -> Path`; `build_tree(edit)`, `print_tree(edit, console=None)`, `summary_text(edit) -> str` |
 | render | `render/compiler.py`, `render/sources.py` | `render_edit(edit, sources, out_path, music=None, size=None, fps=None, progress=None, music_start=0.0) -> Path`; `retime_edit(edit, bpm, offset=0.0) -> Edit`; `warp_edit(edit, warp, k) -> Edit`; `VideoClipSource`, `SyntheticSource` |
+| flash check | `flashes.py` | `check_flashes(path, edit=None) -> FlashReport` (pixels against WCAG 2.3.1 / ITU-R BT.1702; the edit only names the decisions); `check_frames(frames, fps, edit=None) -> FlashReport`; `summary_lines(report)` |
 | fit | `fit.py` | `analyze_song(path) -> Song`; `fit_edit(template, song, name='') -> Fit`; `best_fit(templates, song) -> list[Fit]`; `BeatClock`, `song_window(music, start, duration)` |
 | bench | `bench/generate.py`, `bench/evaluate.py` | `generate_case(seed, out_dir, ...) -> (Path, Edit)`; `generate_suite(out_dir, n, seed)`; `compare(truth, pred) -> dict`; `similarity(a, b) -> float`; `format_report(report) -> str` |
 
