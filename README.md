@@ -156,6 +156,7 @@ editast retention out/clip/clip.edit.json retention.csv  # which edit decision s
 editast compare a.edit.json b.edit.json             # structural similarity of two edits
 editast drift --baseline out/september --recent out/december  # which editing habits changed, and which are worn out?
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
+editast shotlist out/clip/clip.edit.json            # what to film to remake it: footage, camera and text per clip
 editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
 editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f edl for Premiere)
 editast bench --n 5                 # score the analyzers on synthetic ground truth
@@ -211,6 +212,25 @@ editast render out/viral/viral.edit.json --clips my_footage/ --music my_song.mp3
 ```
 
 `--fit` moves every cut and effect onto your song's detected beats and starts the song where the viral edit's drop lands on your song's drop, so the structure of the edit hits *your* beats. (`--retime` only changes the tempo.) The loop is tested end to end: analyze → re-time → render → analyze again recovers the new song's tempo and every cut.
+
+No footage yet? `shotlist` says what to film. For every clip of the edit it lists the length you need (counted the way `render` uses it up), what the camera does, what is added in the edit, and where text goes. This is one of the five clips of the BMW edit above:
+
+```bash
+editast shotlist out/viral/viral.edit.json --video viral.mp4 -o out/viral
+```
+
+```text
+14.4 s, 23 shots from 5 clips, at least 14.3 s to film, vertical 500x1080
+...
+Clip 4: at least 2.4 s in 5 pieces, the longest 0.6 s
+  Shots 6, 10, 14, 18, 22, the first at 0:04.7
+  Film it: still camera (shot 10)
+  Film it or add it later: pan left and tilt down (shots 14, 18)
+  Slow motion: about 0.71x in shots 14, 22. Film at 50 fps to keep it smooth
+  In the edit: zoom out (shots 6, 14, 18, 22); RGB split (shots 14, 18, 22)
+```
+
+With `-o` it also writes a table for Google Sheets or Notion and a page to print or open on your phone, with a frame of the original video for every clip. The list cannot know the subject, the shot size or the light; those frames show them. The lengths belong to the edit's own tempo: for another song, run `editast fit` first and list the edit it writes.
 
 Not sure which edit suits your song? Give `fit` a folder of analysed edits and it ranks them by how little each has to be stretched or trimmed:
 

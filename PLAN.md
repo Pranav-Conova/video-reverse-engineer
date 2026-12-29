@@ -49,6 +49,7 @@ in the module docstring of `nodes.py` and are binding for all modules.
 | look | `analyzers/look.py` | `analyze_look(ctx, seg) -> LookAnalysis` |
 | text | `analyzers/text.py` | `detect_text(ctx, seg) -> TextAnalysis` |
 | audio | `analyzers/audio.py` | `analyze_audio(ctx) -> AudioAnalysis` |
+| shot list | `shotlist.py`, `report/shotlist.py` | `shot_list(edit) -> ShotList`; `summary_lines(shots, width=80) -> list[str]`; `to_csv(shots) -> str`; `clip_frames(shots, video) -> dict[int, str]`; `shotlist_html(shots, title, frames=None) -> str` |
 | build | `build.py` | `build_edit(ctx, seg, motion, timefx, look, text, audio) -> Edit` (any result may be `None`); `rebeat(edit, config=None) -> Edit` |
 | pipeline | `pipeline.py`, `fetch.py` | `analyze(source, config=None, progress=None) -> AnalysisResult`; `download(url, out_dir) -> Path` |
 | cli | `cli.py`, `__main__.py` | `editast analyze | show | render | fit | bench | compare | schema | fetch | batch | drift` |
