@@ -18,7 +18,7 @@ Commands
 ``fetch URL``           download a video with yt-dlp.
 ``batch INPUTS...``     analyse many videos and summarise what their edits have in common.
 ``retention FILE CSV``  which edit decision sits where viewers leave (YouTube retention export).
-``export FILE``         write an edit as a timeline for editing apps (FCPXML or CMX 3600 EDL).
+``export FILE``         write an edit as a timeline for editing apps (FCPXML, FCP 7 XML, OTIO or CMX 3600 EDL).
 ``drift``               which editing habits shifted, or saturated, between two sets of edits.
 
 Optional parts (EditScript, reports, renderer, benchmark, analyzers) are
@@ -1009,18 +1009,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="print the comparison result as JSON")
     p.set_defaults(func=cmd_compare)
 
-    p = sub.add_parser("export", help="write an edit as an FCPXML or EDL timeline (Resolve, Premiere, Final Cut)")
+    p = sub.add_parser("export", help="write an edit as an FCPXML, FCP 7 XML or EDL timeline (Resolve, Premiere, Final Cut)")
     p.add_argument("file", help="edit file (.json or .edit)")
-    p.add_argument("--format", "-f", choices=("fcpxml", "otio", "edl"), default="fcpxml",
+    p.add_argument("--format", "-f", choices=("fcpxml", "xml", "otio", "edl"), default="fcpxml",
                    help="fcpxml: clips, dissolves and markers; otio: the same, with the same options, as "
-                        "OpenTimelineIO; edl: CMX 3600, cuts only (default fcpxml)")
+                        "OpenTimelineIO; xml: Final Cut Pro 7 XML for Premiere Pro; "
+                        "edl: CMX 3600, cuts only (default fcpxml)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
     p.add_argument("--fps", type=_positive_float, metavar="F", help="timeline frame rate (default: the source's)")
     p.add_argument("--drop-frame", action="store_true", help="EDL: use drop-frame timecode at 29.97 or 59.94 fps")
     p.add_argument("--title", help="timeline name (default: the source's name)")
     p.add_argument("--media-dir", metavar="DIR",
-                   help="FCPXML: folder the placeholder clips point to (default: the output's folder)")
-    p.add_argument("--no-beats", action="store_true", help="FCPXML: no markers on beats")
+                   help="FCPXML and XML: folder the placeholder clips point to (default: the output's folder)")
+    p.add_argument("--no-beats", action="store_true", help="FCPXML and XML: no markers on beats")
     p.add_argument("--clip", action="append", metavar="GROUP=PATH",
                    help="use PATH instead of the placeholder for source group GROUP (repeatable)")
     p.set_defaults(func=cmd_export)

@@ -174,7 +174,7 @@ editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for 
 editast shotlist out/clip/clip.edit.json            # what to film to remake it: footage, camera and text per clip
 editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
 editast vary out/clip/clip.edit.json                # variants for an A/B test, each with one editing decision changed
-editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f edl for Premiere)
+editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f xml or -f edl for Premiere)
 editast midi out/clip/clip.edit.json                # -> clip.mid: tempo, bars and every cut, to write music that fits
 editast bench --n 5                 # score the analyzers on synthetic ground truth
 editast schema -o edit.schema.json  # JSON Schema of the Edit AST
@@ -288,7 +288,7 @@ Every shot becomes a clip on the timeline. Its source is an offline placeholder 
 
 Section starts (hook, build, drop) and the drop are chapter markers. Beats and styled transitions (whip, zoom, spin ...) are markers, so you can rebuild them in your editor. Dissolves and fades become cross-dissolves. **OpenTimelineIO** (`-f otio`) has the same content; according to their release notes and announcements, DaVinci Resolve 18.5+, Avid Media Composer 2025.6+, Kdenlive 25.04+ and recent versions of Premiere Pro import it. It has no field for the frame size, so create a project in the video's size first. Kdenlive does not ask for missing files on import, so name all your clips with `--clip` there.
 
-In DaVinci Resolve use **File > Import > Timeline**. Final Cut Pro opens the FCPXML directly. Premiere Pro cannot read FCPXML: import the EDL with **File > Import**.
+In DaVinci Resolve use **File > Import > Timeline**. Final Cut Pro opens the FCPXML directly. Premiere Pro cannot read FCPXML: export with `editast export ... -f xml` to write Final Cut Pro 7 XML with the dissolves and markers, or import the EDL, which has cuts only. Nobody has imported that XML into Premiere Pro or DaVinci Resolve yet.
 
 ### 📉 See when a format wears out
 
