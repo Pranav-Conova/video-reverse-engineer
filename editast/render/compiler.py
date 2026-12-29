@@ -727,22 +727,25 @@ def render_frames(
     live: dict[int, _ShotRenderer] = {}
     created = -1
 
-    def get(i: int) -> _ShotRenderer:
+    def create(i: int) -> None:
         nonlocal created
         while created < i:  # create renderers in shot order so sources see shots in sequence
             created += 1
             own = tl.own[created]
-            if own[1] - own[0] + tl.pre[created] + tl.post[created] > 0:
+            if own[1] - own[0] + tl.pre[created] + tl.post[created] > 0:  # a very short shot may get no frame
                 say(f"rendering shot {created + 1}/{len(tl.shots)}")
                 live[created] = _ShotRenderer(tl.shots[created], own, tl.pre[created], tl.post[created],
                                               source, size, fps)
+
+    def get(i: int) -> _ShotRenderer:
+        create(i)
         return live[i]
 
     try:
         for f in range(n):
             for i in range(created + 1, len(tl.shots)):  # shots whose handles start here (dissolve)
                 if first_needed[i] <= f:
-                    get(i)
+                    create(i)
                 else:
                     break
             t_idx = int(active[f])

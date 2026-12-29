@@ -13,7 +13,9 @@ Commands
 ``schema``              JSON schema of the Edit AST.
 ``fetch URL``           download a video with yt-dlp.
 ``batch INPUTS...``     analyse many videos and summarise what their edits have in common.
+``retention FILE CSV``  which edit decision sits where viewers leave (YouTube retention export).
 ``export FILE``         write an edit as a timeline for editing apps (FCPXML or CMX 3600 EDL).
+``drift``               which editing habits shifted, or saturated, between two sets of edits.
 
 Optional parts (EditScript, reports, renderer, benchmark, analyzers) are
 imported inside the commands that need them, so one broken module only
@@ -23,6 +25,7 @@ disables the commands or outputs that depend on it, with a clear message.
 from __future__ import annotations
 
 import argparse
+import glob
 import importlib
 import json
 import logging
@@ -587,6 +590,41 @@ def cmd_compare(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def cmd_retention(args: argparse.Namespace, ui: _Ui) -> int:
+    retention = _require("editast.retention", "the retention analysis")
+    edit = _load_edit(args.file)
+    name = _stem(Path(args.file))
+    try:
+        curve = retention.read_retention(args.curve, args.duration or retention.full_duration(edit))
+        report = retention.join_retention(edit, curve, name)
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    table = Table(title=escape(f"{name}: {report.duration:.1f} s, seen in steps of {report.step:.2f} s"),
+                  box=box.SIMPLE_HEAD)
+    for col in ("section", "from", "to", "viewers", "change"):
+        table.add_column(col, justify="left" if col == "section" else "right")
+    for s in report.sections:
+        seen = s.change is not None
+        table.add_row(s.role, f"{s.start:.1f} s", f"{s.end:.1f} s",
+                      f"{s.viewers_start:.0%} -> {s.viewers_end:.0%}" if seen else "the curve cannot tell",
+                      f"{100 * s.change:+.0f}%" if seen else "-")
+    ui.out.print(table)
+    for line in retention.summary_lines(report):
+        ui.out.print(Text(line), soft_wrap=True)
+    for warning in report.warnings:
+        ui.warn(warning)
+    out = Path(args.output) if args.output else Path("out") / "retention"
+    ui.out.print(Text(f"wrote {_write_json(out / f'{name}.retention.json', report.model_dump(mode='json'))}"))
+    try:
+        html = _require("editast.report.html", "the HTML report")
+        page = html.write_report(edit, out / f"{name}.retention.html",
+                                 signals=retention.report_signals(curve, report.duration))
+        ui.out.print(Text(f"wrote {page}"))
+    except Exception as exc:
+        ui.warn(f"skipped {name}.retention.html: {_reason(exc)}")
+    return 0
+
+
 def cmd_schema(args: argparse.Namespace, ui: _Ui) -> int:
     text = json.dumps(Edit.json_schema(), indent=2)
     if args.output:
@@ -670,6 +708,67 @@ def cmd_batch(args: argparse.Namespace, ui: _Ui) -> int:
     return 0 if edits else 1
 
 
+def _load_cohort(inputs: Sequence[str], warnings: list[str]) -> list[tuple[str, Edit]]:
+    """Named edits from files, folders and wildcards; unreadable files are skipped with a warning."""
+    paths: list[str] = []
+    for item in inputs:
+        if Path(item).exists() or not any(c in item for c in "*?["):
+            paths.append(item)
+            continue
+        # PowerShell and cmd hand wildcards over unexpanded. The part that exists is taken literally: "[2026] sep/*".
+        parts = Path(item).parts
+        known = next((i for i in range(len(parts), 0, -1) if Path(*parts[:i]).exists()), 0)
+        pattern = os.path.join(glob.escape(str(Path(*parts[:known]))), *parts[known:]) if known else item
+        found = sorted(f for f in glob.glob(pattern, recursive=True)
+                       if Path(f).is_dir() or Path(f).suffix.lower() in (".json", ".edit"))
+        if not found:
+            raise CliError(f"no edit file matches {item}")
+        paths += found
+    files = list(dict.fromkeys(_collect_edits(paths)))
+    edits = []
+    for name, path in zip(_template_names(files), files):
+        try:
+            edits.append((name, _load_edit(str(path))))
+        except (CliError, ValueError, OSError) as exc:
+            warnings.append(f"skipped {path}: {str(exc).splitlines()[0]}")
+    return edits
+
+
+def cmd_drift(args: argparse.Namespace, ui: _Ui) -> int:
+    drift = _require("editast.drift", "drift analysis")
+    skipped: list[str] = []
+    baseline, recent = _load_cohort(args.baseline, skipped), _load_cohort(args.recent, skipped)
+    candidate = (_stem(Path(args.candidate)), _load_edit(args.candidate)) if args.candidate else None
+    try:
+        report = drift.compare_cohorts(baseline, recent, candidate)
+    except ValueError as exc:
+        raise CliError("; ".join([str(exc), *skipped])) from exc
+    report.warnings[:0] = skipped
+
+    for warning in report.warnings:  # before the numbers they are about
+        ui.warn(warning)
+    table = Table(title=f"format drift: {report.baseline.n} baseline vs {report.recent.n} recent video(s)",
+                  box=box.SIMPLE_HEAD, caption="drift: 0 = what chance alone gives, 1 = the two sets do not overlap")
+    for col in ("feature", "baseline", "recent", "change", "drift", "status"):
+        table.add_column(col, justify="left" if col in ("feature", "status") else "right")
+    styles = {"drifting": "yellow", "saturated": "magenta", "inconclusive": "dim"}
+    for f in report.features:
+        name, old, new = drift.moved(f)
+        table.add_row(escape(name), old, new, drift.format_change(f), "-" if f.drift is None else f"{f.drift:.2f}",
+                      f.status, style=styles.get(f.status))
+    ui.out.print(table)
+    for line in drift.summary_lines(report):
+        ui.out.print(Text(line), soft_wrap=True)
+    out = Path(args.output) if args.output else Path("out") / "drift"
+    ui.out.print(Text(f"wrote {_write_json(out / 'drift.json', report.model_dump(mode='json'))}"))
+    try:
+        html = _require("editast.report.drift", "the HTML drift report")
+        ui.out.print(Text(f"wrote {html.write_drift_report(report, out / 'drift.report.html')}"))
+    except Exception as exc:
+        ui.warn(f"skipped drift.report.html: {_reason(exc)}")
+    return 0
+
+
 # =========================================================================== parser
 
 
@@ -748,8 +847,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("export", help="write an edit as an FCPXML or EDL timeline (Resolve, Premiere, Final Cut)")
     p.add_argument("file", help="edit file (.json or .edit)")
-    p.add_argument("--format", "-f", choices=("fcpxml", "edl"), default="fcpxml",
-                   help="fcpxml: clips, dissolves and markers; edl: CMX 3600, cuts only (default fcpxml)")
+    p.add_argument("--format", "-f", choices=("fcpxml", "otio", "edl"), default="fcpxml",
+                   help="fcpxml: clips, dissolves and markers; otio: the same, with the same options, as "
+                        "OpenTimelineIO; edl: CMX 3600, cuts only (default fcpxml)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
     p.add_argument("--fps", type=_positive_float, metavar="F", help="timeline frame rate (default: the source's)")
     p.add_argument("--drop-frame", action="store_true", help="EDL: use drop-frame timecode at 29.97 or 59.94 fps")
@@ -760,6 +860,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--clip", action="append", metavar="GROUP=PATH",
                    help="use PATH instead of the placeholder for source group GROUP (repeatable)")
     p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("retention", help="find the edit decisions where viewers leave, from a retention export")
+    p.add_argument("file", metavar="FILE", help=".edit.json or .edit file of the video")
+    p.add_argument("curve", metavar="CURVE",
+                   help="its audience retention: YouTube Studio's .zip or .csv export, an Analytics API result "
+                        "(.json / .csv), or a .csv with the columns time (seconds) and retention")
+    p.add_argument("--duration", type=_positive_float, metavar="S",
+                   help="length of the whole video, if the edit covers only its start")
+    p.add_argument("-o", "--output", metavar="OUT_DIR", help="output folder (default ./out/retention)")
+    p.set_defaults(func=cmd_retention)
 
     p = sub.add_parser("schema", help="print the Edit JSON schema")
     p.add_argument("-o", "--output", metavar="FILE")
@@ -774,6 +884,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("inputs", nargs="+", metavar="INPUT", help="video files, folders or URLs")
     p.add_argument("-o", "--output", required=True, metavar="DIR")
     p.set_defaults(func=cmd_batch)
+
+    p = sub.add_parser("drift", help="find which editing habits shifted between two sets of edits")
+    p.add_argument("--baseline", nargs="+", required=True, metavar="PATH",
+                   help="the older edits: files (.edit.json / .edit), folders searched for *.edit.json, or wildcards")
+    p.add_argument("--recent", nargs="+", required=True, metavar="PATH", help="the newer edits, given the same way")
+    p.add_argument("--candidate", metavar="FILE", help="also score how novel this edit is among the recent ones")
+    p.add_argument("-o", "--output", metavar="OUT_DIR", help="output folder (default ./out/drift)")
+    p.set_defaults(func=cmd_drift)
     return parser
 
 
