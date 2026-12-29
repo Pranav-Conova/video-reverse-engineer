@@ -118,6 +118,20 @@ shot s4 2.1667s..4.20s frames 65..126 beats 3.93 group A {
 transition t3 whip 2.1667s..2.20s s3->s4
 ```
 
+### Watch a video with its edit running underneath
+
+`editast xray` turns the AST back into something you can see and hear: the video on top, and its timeline moving past a fixed playhead below, in sync.
+
+```bash
+editast xray out/clip/clip.edit.json --video clip.mp4   # -> out/clip.xray.mp4, with sound
+```
+
+![A frame of an X-ray video: a film trailer plays on top, and below it a playhead crosses the beats, cuts, clips, effects and texts of its edit](https://raw.githubusercontent.com/Pranav-Conova/video-reverse-engineer/main/docs/xray.jpg)
+
+<sub>The trailer of Sintel as an X-ray (© Blender Foundation, <a href="https://durian.blender.org">durian.blender.org</a>, CC BY 3.0).</sub>
+
+It shows the beats, every cut (a filled dot is on the beat) and the clips as a film strip, where the letters of the clip on screen light up wherever the edit returns to it. Effects, texts and the rule behind what you see run along. Use it to explain an edit, or to check an analysis: a cut that was missed or invented is obvious when it plays. The result contains the original video, so publish it only where you may use that video.
+
 ## 🚗 What 10 viral car edits have in common
 
 We ran the tool on the 10 most-viewed car edits from a set of YouTube Shorts searches (**1.1M to 9.4M views**) with one command:
@@ -149,6 +163,7 @@ Per-video tables and frame-by-frame accuracy notes: [examples/youtube-car-edits]
 ```bash
 editast analyze clip.mp4            # -> out/clip/clip.edit.json, clip.edit, clip.report.html
 editast analyze "https://..."       # any URL yt-dlp supports: YouTube, TikTok, Instagram ...
+editast xray out/clip/clip.edit.json --video clip.mp4   # play the video with its edit running underneath, in sync
 editast show out/clip/clip.edit.json --format tree   # tree | dsl | compact | json | summary
 editast flashcheck remix.mp4        # does it flash faster than the photosensitivity limits allow?
 editast batch videos/ -o out/batch  # what do many viral edits have in common?

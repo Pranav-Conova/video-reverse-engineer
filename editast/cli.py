@@ -4,6 +4,7 @@ Commands
 --------
 ``analyze SOURCE``      video file or URL -> ``<stem>.edit.json``, ``<stem>.edit`` (EditScript)
                         and ``<stem>.report.html``; prints the tree and a summary.
+``xray EDIT``           play the video with its edit running underneath, in sync (MP4 for breakdowns and for checking).
 ``show FILE``           print a saved edit (``.json`` or ``.edit``) as tree / dsl / compact / json / summary.
 ``flashcheck VIDEO``    check a finished video for flashing above the photosensitivity limits; exit code 1 if over.
 ``render TEMPLATE``     replay an edit over your own clips (optionally retimed or fitted to new music).
@@ -303,6 +304,43 @@ def _fallback_summary(edit: Edit) -> str:
     lines.append("sections: " + " > ".join(f"{s.role} ({s.start:.1f}-{s.end:.1f}s)" for s in edit.timeline.sections))
     lines += [f"pattern: {p.description}" for p in edit.patterns]
     return "\n".join(lines)
+
+
+def _video_of(edit: Edit, given: Optional[str]) -> Path:
+    """The video an edit belongs to: ``--video``, or the local file it was analysed from."""
+    if given:
+        if not Path(given).is_file():
+            raise CliError(f"no such video file: {given}")
+        return Path(given)
+    source = edit.media.source
+    # An edit can come from a stranger: opening a network path (//server, /??/UNC/server) would contact their server.
+    if source and not source.replace("\\", "/").startswith(("//", "/??/")) and Path(source).is_file():
+        return Path(source)
+    raise CliError(f"cannot find the video of this edit ({source or 'its source is not recorded'}); "
+                   "give the file with --video")
+
+
+def cmd_xray(args: argparse.Namespace, ui: _Ui) -> int:
+    from editast.media import MediaError, probe
+
+    xray = _require("editast.xray", "the X-ray video")
+    file = Path(args.edit)
+    edit = _load_edit(args.edit)
+    video = _video_of(edit, args.video)
+    out = Path(args.output) if args.output else Path("out") / f"{_stem(file)}.xray.mp4"
+    _check_output(out, [("edit", file), ("video", video)])
+    if out.suffix.lower() != ".mp4":
+        raise CliError(f"-o {out}: the X-ray is an MP4 video, so the name must end in .mp4")
+    try:
+        length = probe(video).duration
+        if length and abs(length - edit.media.duration) > max(0.5, 0.02 * length):
+            ui.warn(f"the edit is {edit.media.duration:.1f} s long and the video {length:.1f} s: either only a part "
+                    "was analysed, or they do not belong together")
+        path = xray.render_xray(edit, video, out, size=args.size, progress=ui.progress("xray"))
+    except (MediaError, ValueError) as exc:
+        raise CliError(str(exc).splitlines()[0].rstrip(":")) from exc
+    ui.out.print(Text(f"wrote {path}"))
+    return 0
 
 
 def cmd_show(args: argparse.Namespace, ui: _Ui) -> int:
@@ -836,6 +874,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("source", help="video file or URL")
     p.add_argument("-o", "--output", metavar="OUT_DIR", help="output folder (default ./out/<stem>)")
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("xray", help="play a video with its edit running underneath, in sync")
+    p.add_argument("edit", help="edit file (.json or .edit)")
+    p.add_argument("--video", metavar="FILE", help="the video of this edit (default: the file it was analysed from)")
+    p.add_argument("-o", "--output", metavar="OUT.mp4", help="output video (default ./out/<edit>.xray.mp4)")
+    p.add_argument("--size", type=_parse_size, metavar="WxH", help="output size (default 1080x1920 or 1920x1080)")
+    p.set_defaults(func=cmd_xray)
 
     p = sub.add_parser("show", help="print a saved edit (.json or .edit)")
     p.add_argument("file")

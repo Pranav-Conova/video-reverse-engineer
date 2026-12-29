@@ -51,6 +51,7 @@ in the module docstring of `nodes.py` and are binding for all modules.
 | audio | `analyzers/audio.py` | `analyze_audio(ctx) -> AudioAnalysis` |
 | shot list | `shotlist.py`, `report/shotlist.py` | `shot_list(edit) -> ShotList`; `summary_lines(shots, width=80) -> list[str]`; `to_csv(shots) -> str`; `clip_frames(shots, video) -> dict[int, str]`; `shotlist_html(shots, title, frames=None) -> str` |
 | build | `build.py` | `build_edit(ctx, seg, motion, timefx, look, text, audio) -> Edit` (any result may be `None`); `rebeat(edit, config=None) -> Edit` |
+| x-ray | `xray.py` | `render_xray(edit, video, out_path, size=None, progress=None) -> Path`; `xray_frames(edit, video, size=None) -> Iterator[ndarray]` |
 | pipeline | `pipeline.py`, `fetch.py` | `analyze(source, config=None, progress=None) -> AnalysisResult`; `download(url, out_dir) -> Path` |
 | cli | `cli.py`, `__main__.py` | `editast analyze | show | render | fit | bench | compare | schema | fetch | batch | drift` |
 | language | `lang/printer.py`, `lang/parser.py` | `to_dsl(edit, compact=False) -> str`; `parse_dsl(text) -> Edit` (lossless round trip) |
