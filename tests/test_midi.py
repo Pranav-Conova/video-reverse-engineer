@@ -173,6 +173,27 @@ def test_steady_gives_one_tempo_and_keeps_the_times(offset):
     assert len(Reader(midi.to_midi(edit)).tempi) > 5
 
 
+@pytest.mark.parametrize("bpms, each", [((140, 120), 30), ((128, 100), 30), ((140, 80), 10), ((100, 140), 30)])
+def test_steady_works_when_the_song_changes_pace(bpms, each):
+    """When a song slows down, the steady grid that fits it best starts before the video."""
+    beats = [0.05]
+    for bpm in bpms:
+        beats += [beats[-1] + 60.0 / bpm * k for k in range(1, each + 1)]
+    edit = make_edit(beats, downbeats=beats[::4], end=beats[-1])
+    file = Reader(midi.to_midi(edit, steady=True))
+    assert len(file.tempi) <= 2 and 60e6 / file.tempi[-1][1] == pytest.approx(midi.steady_bpm(edit), abs=0.01)
+    assert min(bpms) < midi.steady_bpm(edit) < max(bpms)
+    assert file.times("cuts") == pytest.approx([0.77, 1.31, 2.6], abs=1e-3)
+
+
+def test_the_same_sound_at_the_same_moment_is_one_note():
+    edit = make_edit()
+    edit.overlays = [TextOverlay(start=0.5, end=1.0, text="a"), TextOverlay(start=0.5, end=2.0, text="b")]
+    edit.shots()[0].effects = [Zoom(start=0.1, end=0.7), Zoom(start=0.1, end=0.3)]
+    assert len(midi.midi_notes(edit)["text"]) == 1
+    assert [note.end for note in midi.midi_notes(edit)["effects"]] == [0.7]
+
+
 def test_bars_have_the_meter_of_the_music():
     edit = make_edit(UNEVEN, downbeats=UNEVEN[1::3])
     edit.music.meter = 3
@@ -232,6 +253,7 @@ def test_real_edits(path):
     for file in (Reader(midi.to_midi(edit, steady=True)), Reader(midi.to_midi(edit))):
         for name, notes in midi.midi_notes(edit).items():
             times = file.times(name)
+            assert len(times) == len(notes), name
             assert all(min(abs(note.start - t) for t in times) < 1e-3 for note in notes), name
     first = file.signatures[-1][0]  # tick of the first full bar
     bars = [file.seconds(first + 4 * k * file.division) for k in range(80)]
@@ -255,6 +277,7 @@ def test_cli(tmp_path, capsys):
     assert "hasnobeats" in unwrapped(capsys.readouterr().err) and (tmp_path / "new" / "b.mid").is_file()
     assert main(["midi", str(file), "--steady", "-o", str(tmp_path / "steady.mid")]) == 0
     assert len(Reader((tmp_path / "steady.mid").read_bytes()).tempi) <= 2
+    assert "steadytempo:" in unwrapped(capsys.readouterr().err)
 
 
 def test_cli_errors(tmp_path, capsys):

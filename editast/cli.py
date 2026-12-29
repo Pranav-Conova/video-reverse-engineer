@@ -627,6 +627,9 @@ def cmd_midi(args: argparse.Namespace, ui: _Ui) -> int:
     out.write_bytes(data)
     ui.out.print(Text(f"wrote {out}"))
     ui.info("tracks: " + ", ".join(f"{name} ({len(notes)})" for name, notes in midi.midi_notes(edit).items()))
+    if args.steady:
+        ui.info(f"steady tempo: {midi.steady_bpm(edit):.1f} BPM from the first beat on "
+                "(the file can start with another)")
     if edit.music is None or len(edit.music.beats) < 2:
         ui.warn("the edit has no beats, so the file has a steady tempo and its bars mean nothing")
     return 0
@@ -868,7 +871,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file", help="edit file (.json or .edit)")
     p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
     p.add_argument("--steady", action="store_true",
-                   help="one steady tempo, the one that fits the beats best, instead of following every beat")
+                   help="one steady tempo from the first beat on, the one that fits the beats best, "
+                        "instead of following every beat")
     p.set_defaults(func=cmd_midi)
 
     p = sub.add_parser("fetch", help="download a video from a URL (needs yt-dlp)")

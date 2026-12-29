@@ -449,7 +449,7 @@ Analyze the edit, then render it with your clips: `editast render viral.edit.jso
 
 ### How do I make my own music for an edit?
 
-`editast midi viral.edit.json` writes the edit as a MIDI file that music programs can open: the tempo and bars follow the beats of the edit, markers name its sections and the drop, and every cut, transition, effect and text is a drum hit at its exact time. With `--steady` the file has one steady tempo instead, which is easier to write to. Write a track that hits the same moments, then put it under your version with `editast render viral.edit.json --clips my_footage/ --music my_track.wav -o mine.mp4`.
+`editast midi viral.edit.json` writes the edit as a MIDI file that music programs can open: the tempo and bars follow the beats of the edit, markers name its sections and the drop, and every cut, transition, effect and text is a drum hit at its exact time. With `--steady` the file has one steady tempo from the first beat on instead, which is easier to write to. The command prints that tempo: set it by hand if your program only reads the first tempo of a file, which covers the time before the first beat. Write a track that hits the same moments, then put it under your version with `editast render viral.edit.json --clips my_footage/ --music my_track.wav -o mine.mp4`.
 
 ### Can I make a CapCut-style template from any video?
 

@@ -3,8 +3,8 @@
 Composers who score to picture first build a tempo map and put markers on the cuts. The AST already
 holds both, so every music program that opens MIDI files can start from it:
 
-* the tempo follows the beats of the edit one by one, or is the steady tempo that fits them best
-  (``steady=True``), and the bars start on its downbeats;
+* the tempo follows the beats of the edit one by one, or is from the first beat on the steady tempo
+  that fits them best (``steady=True``), and the bars start on its downbeats;
 * markers name the sections and the drops;
 * every decision is a note on the General MIDI drum channel, on one track per kind of decision:
   ``cuts``, ``transitions``, ``effects`` (as long as the effect lasts), ``text`` and ``drops``.
@@ -31,7 +31,7 @@ from typing import NamedTuple, Optional
 
 from editast.ast.nodes import Edit
 
-__all__ = ["to_midi", "midi_notes", "Note", "TEMPO_LIMITS"]
+__all__ = ["to_midi", "midi_notes", "steady_bpm", "Note", "TEMPO_LIMITS"]
 
 TICKS = 960  # per quarter note: half a millisecond at 120 BPM
 TEMPO_LIMITS = (20.0, 960.0)  # BPM; about what music programs accept
@@ -53,7 +53,10 @@ class Note(NamedTuple):
 
 
 def midi_notes(edit: Edit) -> dict[str, list[Note]]:
-    """The decisions of ``edit`` as notes, by track. Tracks without notes are left out."""
+    """The decisions of ``edit`` as notes, by track. Tracks without notes are left out.
+
+    Decisions that make the same sound at the same moment are one note, as long as the longest.
+    """
     tracks: dict[str, list[Note]] = {name: [] for name in ("cuts", "transitions", "effects", "text", "drops")}
     between = {t.to_shot: t for t in edit.transitions() if t.from_shot and t.to_shot}
     for shot in edit.shots()[1:]:
@@ -73,7 +76,13 @@ def midi_notes(edit: Edit) -> dict[str, list[Note]]:
             tracks["text"].append(Note(overlay.start, overlay.start + HIT, TEXT))
     if edit.music is not None:
         tracks["drops"] = [Note(drop.time, drop.time + HIT, DROP) for drop in edit.music.drops]
-    return {name: sorted(notes) for name, notes in tracks.items() if notes}
+    return {name: sorted({(note.start, note.pitch): note for note in sorted(notes)}.values())
+            for name, notes in tracks.items() if notes}
+
+
+def steady_bpm(edit: Edit) -> float:
+    """The tempo of ``to_midi(edit, steady=True)`` from the first beat on."""
+    return 60.0 / _Grid(edit, steady=True).period
 
 
 # --------------------------------------------------------------------------- time
@@ -90,8 +99,7 @@ class _Grid:
         low, high = TEMPO_LIMITS
         self.period = min(max(self.period, 60.0 / high), 60.0 / low)
         if steady and len(beats) > 2:
-            beats = _even_beats(beats, self.period)
-            self.period = beats[1] - beats[0]
+            beats, self.period = _even_beats(beats, self.period)
         self.times, self.ticks = [0.0], [0]
         for i, time in enumerate(beats):
             quarters = round((time - self.times[-1]) / self.period)  # more than one: beats were not found here
@@ -129,11 +137,14 @@ def _usable_beats(beats: list[float]) -> list[float]:
     return out
 
 
-def _even_beats(beats: list[float], period: float) -> list[float]:
-    """The evenly spaced beats that fit ``beats``, which are about ``period`` seconds apart, best."""
+def _even_beats(beats: list[float], period: float) -> tuple[list[float], float]:
+    """The evenly spaced beats that fit ``beats``, about ``period`` seconds apart, best, and their exact distance.
+
+    When a song slows down, the first of them would come before the start of the video: they are left out.
+    """
     numbers = list(accumulate((max(1, round((b - a) / period)) for a, b in zip(beats, beats[1:])), initial=0))
     slope, start = linear_regression(numbers, beats)
-    return [start + slope * n for n in range(numbers[-1] + 1)]
+    return [time for n in range(numbers[-1] + 1) if (time := start + slope * n) >= 0], slope
 
 
 # --------------------------------------------------------------------------- file
@@ -142,8 +153,9 @@ def _even_beats(beats: list[float], period: float) -> list[float]:
 def to_midi(edit: Edit, title: str = "", steady: bool = False) -> bytes:
     """``edit`` as a standard MIDI file (format 1). Raises ``ValueError`` for an edit without shots.
 
-    ``steady`` gives it one tempo instead of one that follows every beat: easier to play and to
-    loop to, but the grid is only near the beats of the edit. The notes keep their times.
+    ``steady`` gives it one tempo from the first beat on instead of one that follows every beat:
+    easier to play and to loop to, but the grid is only near the beats of the edit. The time before
+    the first beat still has a tempo of its own, at the start of the file. The notes keep their times.
     """
     if not edit.shots():
         raise ValueError("the edit has no shots to export")
