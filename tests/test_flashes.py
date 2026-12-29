@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import weakref
 from pathlib import Path
 from typing import Optional, Sequence
@@ -15,7 +16,7 @@ from editast.ast import (
 )
 from editast.cli import main
 from editast.flashes import FlashReport, check_flashes, check_frames, summary_lines
-from editast.media import MediaError, VideoWriter
+from editast.media import MediaError, VideoWriter, ffmpeg_exe, probe
 
 HEIGHT, WIDTH = 64, 36
 
@@ -146,6 +147,62 @@ def test_halves_that_flash_in_turn_are_not_counted_twice():
     assert check(late).peak_flashes == 1.5
 
 
+def bars(hz: float, phases: Sequence[float], width: float, fps: float = 30, seconds: float = 3) -> np.ndarray:
+    """Bars side by side, each ``width`` of the frame, that flash one ``phase`` (in periods) after the other."""
+    n, across = int(seconds * fps), 100
+    frames = np.zeros((n, 20, across, 3), np.uint8)
+    for k, phase in enumerate(phases):
+        on = np.floor(2 * (np.arange(n) * hz / fps + phase) + 1e-9) % 2 == 1
+        frames[on, :, round(k * width * across):round((k + 1) * width * across)] = 255
+    return frames
+
+
+@pytest.mark.parametrize("hz, phases, width", [
+    (5, (0, 0.5), 0.24), (5, (0, 0.5), 0.20), (5, (0, 0.5, 0, 0.5), 0.12), (5, (0, 1 / 3, 2 / 3), 0.20),
+    (6, (0, 0.2, 0.4, 0.6, 0.8), 0.20)])
+def test_areas_that_flash_in_turn_are_added_up(hz, phases, width):
+    report = check(bars(hz, phases, width))
+    assert report.verdict == "over_limit" and report.peak_flashes >= 3.5
+    interval = report.intervals[0]
+    assert interval.kind == "general" and 0.75 * len(phases) * width < interval.area <= len(phases) * width + 0.1
+    assert interval.start < 0.3 and interval.end > 2.7 and interval.flashes > 3 * hz - 1.5
+    if len(phases) % 2 == 0:  # with an odd number, more than a quarter can change at once
+        assert interval.in_turn and any("in turn or a fast movement" in line for line in summary_lines(report))
+
+
+def test_areas_in_turn_within_the_limits_pass():
+    assert check(bars(3, (0, 0.5), 0.24)).verdict == "within_limits"
+    assert check(bars(8, (0,), 0.24)).verdict == "within_limits"  # one small area
+    apart = np.concatenate([bars(5, (0,), 0.24, seconds=1.2), np.roll(bars(5, (0,), 0.24, seconds=1.2), 50, axis=2)])
+    assert check(apart).verdict == "within_limits"  # never both within a second
+
+
+def test_moving_detail_is_not_flashing():
+    """Specks that move over 47% of the frame make more than a quarter of its pixels flicker, but no area flashes."""
+    specks = np.kron(np.random.default_rng(1).random((15, 100)) < 0.15, np.ones((2, 2))) * 200
+    frames = np.zeros((90, 64, 100, 3), np.uint8)
+    for k, frame in enumerate(frames):
+        frame[:30] = np.roll(specks, 2 * k, axis=1)[:, :100, None]
+    changes = np.count_nonzero(np.diff(frames[:31, ..., 0].astype(int), axis=0), axis=0)
+    assert (changes > 6).mean() > 0.25 and check(frames).verdict == "within_limits"
+
+
+def test_in_turn_is_not_listed_beside_the_same_flashing_of_the_whole_frame():
+    assert [i.in_turn for i in check(strobe(5)).intervals] == [False]
+
+
+@pytest.mark.parametrize("fps", [12.5, 14.4, 23.976, 24.4, 29.4, 29.97, 30, 59.94])
+def test_one_second_is_never_too_short(fps):
+    """Seven changes in just under a second, at frame rates that round down and up."""
+    last = int(np.ceil(fps - 1e-6)) - 1  # frames that still are less than a second apart
+    at = np.round(np.linspace(0, last, 7)).astype(int) + 2
+    frames = np.zeros((int(4 * fps), 8, 8, 3), np.uint8)
+    for k, frame in enumerate(at):
+        frames[frame:] = 255 * (k % 2 == 0)
+    assert check(frames, fps).verdict == "over_limit"
+    assert (at[-1] - at[0]) / fps < 1.0
+
+
 def test_flashing_within_the_limits_for_long_is_a_warning():
     report = check(strobe(2.5, seconds=6))
     assert report.verdict == "extended"
@@ -233,6 +290,19 @@ def encode(path: Path, frames: np.ndarray, fps: float = 30) -> Path:
         for frame in big:
             writer.write(frame)
     return path
+
+
+def test_a_variable_frame_rate_does_not_hide_flashes(tmp_path):
+    calm = strobe(0, seconds=4.5, low=40)
+    frames = np.concatenate([calm, strobe(7.5, seconds=1, low=40), calm])
+    steady, varying = encode(tmp_path / "steady.mp4", frames), tmp_path / "varying.mp4"
+    subprocess.run([ffmpeg_exe(), "-v", "error", "-i", str(steady), "-vf", "mpdecimate=max=30", str(varying)],
+                   check=True)
+    info = probe(varying)
+    assert info.fps < 10 and info.base_fps == pytest.approx(30)
+    for path in (steady, varying):
+        report = check_flashes(path)
+        assert report.verdict == "over_limit" and report.intervals[0].start == pytest.approx(4.5, abs=0.2)
 
 
 def test_fine_checkerboard_is_exempt(tmp_path):

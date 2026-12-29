@@ -39,21 +39,34 @@ opposing change once it moved back far enough. When more than a quarter of the
 frame changed the same way within :data:`GATHER` seconds, that is one change of
 the frame. Changes of the frame alternate, so two of them are a flash.
 
+Areas that flash in turn, or a light that sweeps over the picture, may never change
+a quarter of the frame at once. So the frame is also divided into blocks
+(:data:`BLOCKS`), and a video is over the limit too when blocks that cover more than a
+quarter of it each changed more than six times within the same second. This reads ITU's
+"concurrently" as "in the same second", the careful reading. Blocks, because detail that
+moves makes single pixels flicker but hardly changes the average of a block. Large things
+that move fast can still be reported, and flashing stripes narrower than a block missed.
+
+A video with a variable frame rate is checked at its base rate instead of its average
+rate, which can be so low that flashes fall between two frames.
+
 **What it does not cover.** The area rule is ITU's: a quarter of the whole frame.
 WCAG asks for a quarter of any 10 degree field of view, which on a large screen
 is a small part of the picture, so a small flashing area can pass here and fail
 there. Stripes and other regular patterns (ITU guideline 2) are not checked,
-colours are read as standard dynamic range sRGB, and a video with a variable
-frame rate is checked at its average rate.
+and colours are read as standard dynamic range sRGB.
 """
 
 from __future__ import annotations
 
+import math
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 from typing import Iterable, Literal, Optional, Sequence
 
+import cv2
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -75,6 +88,9 @@ AREA = 0.25  # share of the frame that has to change
 MAX_CHANGES = 6  # opposing changes in one second: three flashes
 EXTENDED_CHANGES = 4  # changes in one second that count as continuous flashing
 EXTENDED_SECONDS = 5.0
+BLOCKS = 12  # along the long side of the frame, to find areas that flash in turn
+MAX_FPS = 240.0  # a base rate above this is the clock of the file, not the rate of its frames
+FALLBACK_FPS = 120.0  # used for a variable frame rate then
 
 #: Changes of pixels this close together (s) belong to one change of the frame: a
 #: flash fades out sooner in some pixels than in others. It is half a period at 3
@@ -129,7 +145,9 @@ class FlashInterval(_Model):
     end: float = Field(description="s, last change")
     flashes: float = Field(description="flashes from start to end (two changes are one flash)")
     flashes_per_second: float = Field(description="flashes in the interval's fastest second; the limit is 3")
-    area: float = Field(description="median share of the frame that changes, 0..1")
+    area: float = Field(description="median share of the frame that changes, 0..1; with in_turn, the largest share "
+                                    "whose pixels each flash too fast")
+    in_turn: bool = Field(default=False, description="the areas flash one after the other, not all at once")
     decisions: Optional[list[EditDecision]] = Field(
         default=None, description="cuts, other transitions, flash and invert effects of the edit in this interval; "
                                   "null when no edit was given")
@@ -255,6 +273,64 @@ class _FrameChanges:
             self.when.fill(frame - self.gather)
 
 
+@dataclass
+class _Run:
+    """A stretch in which more than a quarter of the blocks each changed too often."""
+
+    first: int  # frame of the first change that counts
+    last: int
+    before: np.ndarray  # changes of every block before the stretch
+    changes: int  # changes that a quarter of the blocks have in it
+    peak: int  # the same in its fastest second
+    area: float
+
+
+class _BlockCounts:
+    """Counts the changes of every block within one second, whatever the other blocks do."""
+
+    def __init__(self, second: int) -> None:
+        self.second = second
+        self.recent: deque[np.ndarray] = deque()  # which blocks changed, for each frame of the last second
+        self.count = self.total = np.zeros(0, np.int32)
+        self.peak, self.peak_frame = 0, 0
+        self.runs: list[_Run] = []
+
+    def step(self, frame: int, change: np.ndarray) -> None:
+        turned = change != 0
+        if not self.count.size:
+            self.count, self.total = np.zeros(turned.size, np.int32), np.zeros(turned.size, np.int32)
+        if len(self.recent) == self.second:
+            self.count -= self.recent.popleft()
+        self.recent.append(turned)
+        if not turned.any():
+            return
+        self.count += turned
+        self.total += turned
+        level = _reached(self.count)
+        if level > self.peak:
+            self.peak, self.peak_frame = level, self._first(frame, self.count >= level)
+        if level <= MAX_CHANGES:
+            return
+        over = self.count > MAX_CHANGES
+        first = self._first(frame, over)
+        if not self.runs or first > self.runs[-1].last:
+            self.runs.append(_Run(first, frame, self.total - self.count, 0, 0, 0.0))
+        run = self.runs[-1]
+        run.last, run.changes = frame, _reached(self.total - run.before)
+        run.peak, run.area = max(run.peak, level), max(run.area, float(over.mean()))
+
+    def _first(self, frame: int, blocks: np.ndarray) -> int:
+        """The first frame of the last second in which some of ``blocks`` changed."""
+        start = frame - len(self.recent) + 1
+        return next(start + i for i, turned in enumerate(self.recent) if turned[blocks].any())
+
+
+def _reached(count: np.ndarray) -> int:
+    """The largest number that more than :data:`AREA` of the blocks reach."""
+    at = count.size - 1 - int(AREA * count.size)
+    return int(np.partition(count, at)[at])
+
+
 # =========================================================================== report
 
 
@@ -264,35 +340,45 @@ def check_flashes(path: str | Path, edit: Optional[Edit] = None) -> FlashReport:
     if not info.has_video:
         raise MediaError(f"{path} has no video stream")
     size = fit_size(info.width, info.height, LONG_SIDE)
-    return check_frames(iter_video(path, fps=info.fps, size=size), info.fps, edit, source=Path(path).name)
+    fps = info.fps
+    if info.base_fps > 1.01 * fps:  # the frame rate varies: repeated frames do no harm, skipped ones hide flashes
+        fps = info.base_fps if info.base_fps <= MAX_FPS else max(fps, FALLBACK_FPS)
+    return check_frames(iter_video(path, fps=fps, size=size), fps, edit, source=Path(path).name)
 
 
 def check_frames(frames: Iterable[np.ndarray], fps: float, edit: Optional[Edit] = None, source: str = "") -> FlashReport:
     """Check RGB ``uint8`` frames shown at ``fps``; they are read one at a time."""
-    meters = {"general": (_LuminanceMeter(), _FrameChanges(fps)), "red": (_RedMeter(), _FrameChanges(fps))}
+    second = max(1, math.ceil(fps - 1e-6))  # changes fewer frames apart than this are within one second
+    meters = {"general": (_LuminanceMeter(), _FrameChanges(fps), _LuminanceMeter(), _BlockCounts(second)),
+              "red": (_RedMeter(), _FrameChanges(fps), _RedMeter(), _BlockCounts(second))}
     n, shape = 0, (0, 0)
     for frame in frames:
         shape = frame.shape[:2]
         linear = _LINEAR[frame.reshape(-1, 3)]
-        for meter, joined in meters.values():
+        coarse = _blocks(linear.reshape(*shape, 3))
+        for meter, joined, block_meter, blocks in meters.values():
             joined.step(n, meter.step(linear))
+            blocks.step(n, block_meter.step(coarse))
         n += 1
     if not n:
         raise MediaError(f"no frames decoded from {source or 'the video'}")
 
-    second = max(1, round(fps))
     intervals: list[FlashInterval] = []
     changes: list[FlashChange] = []
     peak, peak_frame = 0, None
-    for kind, (_, joined) in meters.items():
+    for kind, (_, joined, _, blocks) in meters.items():
         found = joined.found
         changes += [FlashChange(time=_time(c.frame, fps), kind=kind, direction="up" if c.direction > 0 else "down",
                                 area=round(c.area, 4)) for c in found]
         count, start = _busiest(found, second)
         if count > peak:
             peak, peak_frame = count, start
+        if blocks.peak > peak:
+            peak, peak_frame = blocks.peak, blocks.peak_frame
         over = _runs(found, second, MAX_CHANGES + 1)
         intervals += [_interval("over_limit", kind, run, second, fps, edit) for run in over]
+        intervals += [_in_turn(kind, r, fps, edit) for r in blocks.runs
+                      if not any(o[0].frame - second <= r.first and r.last <= o[-1].frame + second for o in over)]
         for run in _runs(found, second, EXTENDED_CHANGES):
             covered = any(o[0].frame <= run[0].frame and run[-1].frame <= o[-1].frame for o in over)
             if run[-1].frame - run[0].frame > EXTENDED_SECONDS * fps and not covered:
@@ -310,6 +396,14 @@ def check_frames(frames: Iterable[np.ndarray], fps: float, edit: Optional[Edit] 
         intervals=sorted(intervals, key=lambda i: (i.level != "over_limit", i.start)),
         changes=sorted(changes, key=lambda c: c.time), warnings=warnings,
     )
+
+
+def _blocks(linear: np.ndarray) -> np.ndarray:
+    """The average colour of every block of a frame, one per row."""
+    h, w = linear.shape[:2]
+    scale = min(1.0, BLOCKS / max(h, w))
+    return cv2.resize(linear, (max(1, round(w * scale)), max(1, round(h * scale))),
+                      interpolation=cv2.INTER_AREA).reshape(-1, 3)
 
 
 def _time(frame: int, fps: float) -> float:
@@ -350,6 +444,15 @@ def _interval(level: Literal["over_limit", "extended"], kind: FlashKind, run: Se
     )
 
 
+def _in_turn(kind: FlashKind, run: _Run, fps: float, edit: Optional[Edit]) -> FlashInterval:
+    start, end = _time(run.first, fps), _time(run.last, fps)
+    return FlashInterval(
+        level="over_limit", kind=kind, start=start, end=end, flashes=run.changes / 2, flashes_per_second=run.peak / 2,
+        area=round(run.area, 4), in_turn=True,
+        decisions=_decisions(edit, start - 2.0 / fps, end + 2.0 / fps) if edit is not None else None,
+    )
+
+
 def _decisions(edit: Edit, start: float, end: float) -> list[EditDecision]:
     """What the edit does between ``start`` and ``end`` that can change the brightness of the whole frame."""
     found = [EditDecision(id=t.id, kind=t.kind, role="transition", start=t.start, end=t.end)
@@ -371,8 +474,9 @@ def summary_lines(report: FlashReport) -> list[str]:
     if any(i.level == "extended" for i in report.intervals):
         lines.append("it keeps flashing for more than 5 s, which might be a risk even within the limits (ITU-R BT.1702)")
     for i in report.intervals:
+        how = ", prolonged" if i.level == "extended" else ", in turn or a fast movement" if i.in_turn else ""
         line = f"- {i.start:.2f}-{i.end:.2f} s: up to {i.flashes_per_second:g} flashes a second over " \
-               f"{i.area:.0%} of the frame ({i.kind}{', prolonged' if i.level == 'extended' else ''})"
+               f"{i.area:.0%} of the frame ({i.kind}{how})"
         if i.decisions is not None:
             line += f"; in the edit: {_describe(i.decisions)}" if i.decisions else \
                 "; the edit has no cut or flash there, so the footage itself flashes"
