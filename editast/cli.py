@@ -361,6 +361,9 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
             ui.warn(f"--fit sets its own music start, so --music-start {music_start:g} is ignored")
         fitted = _fit_one(edit, _song(music), _stem(Path(args.template)), ui)
         edit, music_start = fitted.edit, fitted.song_start
+        if edit.provenance.get("vary") and fitted.trimmed > 0:
+            ui.warn("this edit is a test variant and its start is cut, so it may open just like the others: "
+                    "take a song whose drop comes later")
     elif args.retime:
         song = _song(music).music
         offset = song.beat_offset if song.beat_offset is not None else (song.beats[0] if song.beats else 0.0)
@@ -369,6 +372,10 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
         edit = compiler.retime_edit(edit, float(song.bpm), float(offset))
     if music_start is None:
         music_start = 0.0
+    sources = _require("editast.render.sources", "rendering")
+    if edit.provenance.get("footage") and sources.base_footage(edit) is None:
+        ui.warn("the shots of this variant were changed since `editast vary` made it, "
+                "so they may show other footage than in the original")
     path = compiler.render_edit(edit, clips, out, music=music, size=args.size, fps=args.fps,
                                 progress=ui.progress("render"), music_start=music_start)
     ui.out.print(Text(f"wrote {path}"))
@@ -459,6 +466,8 @@ def cmd_vary(args: argparse.Namespace, ui: _Ui) -> int:
     except ValueError as exc:
         raise CliError(str(exc)) from exc
     out_dir = Path(args.output) if args.output else Path("out") / "vary"
+    if any(v.edit is not None for v in variants):
+        variants.insert(0, vary.original(edit, base=source.name))
     made = [(v.edit, out_dir / f"{_stem(source)}.{v.name}.edit.json") for v in variants if v.edit is not None]
     for _, path in made:
         _check_output(path, [("edit", source)])
@@ -477,7 +486,7 @@ def cmd_vary(args: argparse.Namespace, ui: _Ui) -> int:
     for variant, path in made:
         ui.out.print(Text(f"wrote {variant.save(path)}"), soft_wrap=True)
     song = " --music SONG --fit" if edit.music is not None and edit.music.bpm else ""
-    ui.info(f"render each of them and {source} with the same clips{' and song' if song else ''}: "
+    ui.info(f"render each of them with the same clips{' and song' if song else ''}: "
             f"editast render {made[0][1]} --clips YOUR_CLIPS{song}")
     return 0
 

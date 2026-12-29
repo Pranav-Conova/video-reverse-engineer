@@ -27,7 +27,7 @@ Sources provided here:
   with use so a reused clip shows new footage. A variant of an edit
   (:mod:`editast.vary`) carries the footage plan of its base in
   ``provenance["footage"]``: each of its shots then gets the clip and the
-  in-point it has in the base.
+  in-point it has in the base (see :func:`base_footage`).
 * :class:`SyntheticSource` — procedural camera moves over textures from
   :mod:`editast.testing.synth`; each source group / shot gets its own texture
   and an optional per-shot camera velocity. Used by the benchmark, where the
@@ -94,22 +94,36 @@ def _group_key(shot: Shot) -> str:
     return f"group:{shot.source_group}" if shot.source_group else f"shot:{shot.index}"
 
 
-def base_footage(edit: Edit) -> tuple[list[tuple[Optional[str], float]], list[int]]:
-    """The footage plan of a variant (:mod:`editast.vary`) at the variant's present length.
+def base_footage(edit: Edit) -> Optional[tuple[list[tuple[Optional[str], float]], list[int]]]:
+    """The footage plan of a variant (:mod:`editast.vary`), or ``None`` when it has none that fits its shots.
 
     Returns ``(source group, seconds of footage)`` for each shot of the base
     edit, and for each shot of the variant the number of the base shot it is.
-    ``provenance["footage"]`` holds both as they were when the variant was
-    made, with the lengths of its shots: when it was fitted to a song since,
-    each base shot's seconds scale like the variant's copy of it.
+    ``provenance["footage"]`` holds both as they were when the variant was made.
+    When it was moved to another tempo since, all seconds are scaled by that one
+    ratio, not shot by shot, so that every variant of one base keeps the same plan.
+
+    A plan does not fit when shots were added, removed or given another source
+    group by hand, or when it was not written by ``editast``.
     """
-    plan, shots = edit.provenance["footage"], edit.shots()
-    kept = plan["shots"][-len(shots):]  # fitting can cut off the first shots, never the last
-    total = sum(length for _, length in kept)
-    overall = sum(s.duration for s in shots) / total if total > 0 else 1.0
-    scales = {i: s.duration / length for s, (i, length) in zip(shots, kept) if length > 0}
-    return ([(group, seconds * scales.get(i, overall)) for i, (group, seconds) in enumerate(plan["base"])],
-            [i for i, _ in kept])
+    plan, shots = edit.provenance.get("footage"), edit.shots()
+    try:
+        base = [(group, float(seconds)) for group, seconds in plan["base"]]
+        planned = [(int(number), float(length)) for number, length in plan["shots"]]
+        fit, before = edit.provenance.get("fit") or {}, plan.get("fit") or {}
+        cut = int(fit.get("shots_cut", 0)) - int(before.get("shots_cut", 0))  # fitting cuts off the first shots
+        kept = planned[max(0, cut):]
+        if len(kept) != len(shots) or any(not 0 <= i < len(base) or base[i][0] != shot.source_group
+                                          for shot, (i, _) in zip(shots, kept)):
+            return None
+        if fit != before:
+            ratio = float(plan["bpm"]) / float(fit["tempo"])
+        else:
+            total = sum(length for _, length in kept)
+            ratio = round(sum(s.duration for s in shots) / total, 3) if total > 0 else 1.0
+    except (AttributeError, KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    return [(group, seconds * ratio) for group, seconds in base], [i for i, _ in kept]
 
 
 # --------------------------------------------------------------------------- user clips
@@ -159,8 +173,9 @@ class VideoClipSource:
         self._next = 0
         self._rng = np.random.default_rng(self.seed)
         self._pinned = {}
-        if edit.provenance.get("footage"):  # a variant: hand out the footage of its base edit again
-            base, numbers = base_footage(edit)
+        plan = base_footage(edit)
+        if plan is not None:  # a variant: hand out the footage of its base edit again
+            base, numbers = plan
             given = []
             for i, (group, seconds) in enumerate(base):
                 clip = self._clip_for(_group_key(Shot(index=i, source_group=group)))

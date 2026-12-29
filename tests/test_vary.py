@@ -27,15 +27,16 @@ from editast.ast import (
     assign_ids,
     shot_id,
 )
+from editast import cli
 from editast.build import rebeat
 from editast.cli import main
 from editast.fit import Song, fit_edit
 from editast.lang.parser import parse_dsl
 from editast.lang.printer import to_dsl
 from editast.media import VideoWriter
-from editast.render.compiler import render_frames
-from editast.render.sources import VideoClipSource
-from editast.vary import VARIANTS, make_variants
+from editast.render.compiler import render_frames, retime_edit
+from editast.render.sources import VideoClipSource, base_footage
+from editast.vary import VARIANTS, make_variants, original
 
 EXAMPLES = sorted((Path(__file__).parents[1] / "examples").rglob("*.edit.json"))
 BOUNDS = [0.0, 4.1, 5.1, 6.6, 8.1, 8.6, 9.1, 10.1]  # 120 BPM, first beat at 0.1 s: every cut on a beat
@@ -451,7 +452,7 @@ def test_without_the_footage_plan_later_shots_would_show_other_footage(clips):
     short = variant("hook-short", base)
     assert short.provenance["footage"] == {
         "base": [["A", 4.1], ["B", 1.0], ["C", 1.5], ["D", 1.5], ["B", 0.5], ["E", 0.5], ["F", 1.0]],
-        "shots": [[0, 2.1], [1, 1.0], [2, 1.5], [3, 1.5], [4, 0.5], [5, 0.5], [6, 1.0]]}
+        "shots": [[0, 2.1], [1, 1.0], [2, 1.5], [3, 1.5], [4, 0.5], [5, 0.5], [6, 1.0]], "bpm": 120.0, "fit": None}
     short.provenance.pop("footage")
     assert not np.array_equal(pictures(short, clips[:2])[63:], pictures(base, clips[:2])[123:])
 
@@ -479,7 +480,7 @@ def test_fitted_to_a_song_the_later_cuts_land_where_those_of_the_base_do(clips):
     beats = [0.3 + 0.55 * k for k in range(80)]
     song = Song(music=Music(bpm=60 / 0.55, beat_offset=0.3, beats=beats, drops=[Drop(time=beats[40])]), duration=45.0)
     fitted = {name: fit_edit(edit, song) for name, edit in
-              {"base": sample(), **{v.name: v.edit for v in make_variants(sample())}}.items()}
+              {"base": original(sample()).edit, **{v.name: v.edit for v in make_variants(sample())}}.items()}
     footage = {}
     for name, f in fitted.items():
         source = Recorder(clips[:2])
@@ -487,14 +488,107 @@ def test_fitted_to_a_song_the_later_cuts_land_where_those_of_the_base_do(clips):
         footage[name] = source.used[-4:]
     for name, used in footage.items():
         assert [c for c, _ in used] == [c for c, _ in footage["base"]], name
-        assert [t for _, t in used] == pytest.approx([t for _, t in footage["base"]], abs=0.15), name
+        assert [t for _, t in used] == [t for _, t in footage["base"]], name
     places = {name: [s.start + f.song_start for s in f.edit.shots()][-4:] for name, f in fitted.items()}
     for name, times in places.items():
         assert times == pytest.approx(places["base"], abs=1e-3), name
     assert places["base"][1] == pytest.approx(beats[40])
 
 
+def handed_out(edit: Edit, clips: list[Path], fps: float = 30.0) -> dict[int, tuple[int, float]]:
+    """Clip and in-point of every rendered shot, by the number of the base shot it is."""
+    plan = base_footage(edit)
+    assert plan is not None
+    source = Recorder(clips)
+    for _ in render_frames(edit, source, fps=fps):
+        pass
+    return dict(zip(plan[1], source.used))
+
+
+@pytest.mark.parametrize("drop", [7, 8, 9, 12, 20, 40])
+@pytest.mark.parametrize("n_clips", [2, 6])
+def test_versions_share_their_footage_when_a_fit_cuts_off_opening_shots(clips, drop, n_clips):
+    beats = [0.1 + 0.52 * k for k in range(80)]
+    song = Song(music=Music(bpm=60 / 0.52, beat_offset=0.1, beats=beats, drops=[Drop(time=beats[drop])]), duration=42.0)
+    base = variant("hook-short", variant("hook-short", sample(plain=True)))  # an opening of 1.1 s, the drop at beat 10
+    base.provenance = {}
+    first = fit_edit(original(base).edit, song).edit
+    if drop == 7:
+        assert len(first.shots()) < len(base.shots())
+    expected = handed_out(first, clips[:n_clips])
+    for name in ("hook-short", "hook-long", "drop-early"):
+        used = handed_out(fit_edit(variant(name, base), song).edit, clips[:n_clips])
+        common = sorted((set(used) & set(expected)) - {0})  # the opening may be longer than in the base
+        assert common and [used[i] for i in common] == [expected[i] for i in common], name
+
+
+def test_versions_share_their_footage_at_another_frame_rate_and_tempo(clips):
+    base = sample()
+    for change in (lambda e: e, lambda e: retime_edit(e, 97.0, 0.2)):
+        for fps in (24.0, 25.0, 60.0):
+            expected = handed_out(change(original(base).edit), clips[:2], fps)
+            for name in ("hook-short", "no-text"):
+                used = handed_out(change(variant(name, base)), clips[:2], fps)
+                assert [used[i] for i in range(1, 7)] == [expected[i] for i in range(1, 7)], (name, fps)
+
+
+def test_the_original_renders_like_the_edit_itself(clips):
+    base = sample()
+    assert np.array_equal(pictures(original(base).edit, clips[:2]), pictures(base, clips[:2]))
+
+
+def test_a_variant_changed_by_hand_does_not_use_a_wrong_plan(clips):
+    changed = variant("no-text")
+    changed.timeline.sections[1].items = changed.timeline.sections[1].items[2:]  # a shot less
+    more = variant("no-text")
+    more.timeline.sections[-1].items.append(Shot(id="s8", index=7, start=10.1, end=11.0, source_group="Z"))
+    relabelled = variant("no-text")
+    relabelled.shots()[2].source_group = "Q"
+    foreign = sample()
+    foreign.provenance["footage"] = {"note": "not ours"}
+    text = sample()
+    text.provenance["footage"] = "x"
+    for edit in (changed, more, relabelled, foreign, text):
+        assert base_footage(edit) is None
+        plain = edit.model_copy(deep=True)
+        plain.provenance.pop("footage")
+        a, b = Recorder(clips), Recorder(clips)
+        assert sum(1 for _ in render_frames(edit, a)) == sum(1 for _ in render_frames(plain, b))
+        assert a.used == b.used
+        assert all(v.edit is None or base_footage(v.edit) for v in make_variants(edit))  # they get a plan of their own
+
+
+def test_variants_of_a_fitted_edit_keep_its_footage(clips):
+    beats = [0.1 + 0.52 * k for k in range(80)]
+    song = Song(music=Music(bpm=60 / 0.52, beat_offset=0.1, beats=beats, drops=[Drop(time=beats[6])]), duration=42.0)
+    for start in (sample(plain=True), original(sample(plain=True)).edit):
+        fitted = fit_edit(start, song).edit
+        a, b = Recorder(clips[:2]), Recorder(clips[:2])
+        for edit, source in ((fitted, a), (original(fitted).edit, b)):
+            for _ in render_frames(edit, source):
+                pass
+        assert [c for c, _ in a.used] == [c for c, _ in b.used]
+        assert [t for _, t in a.used] == pytest.approx([t for _, t in b.used], abs=1e-3)
+
+
 # --------------------------------------------------------------------------- CLI
+
+
+def test_cli_render_warns_when_the_test_is_not_fair(clips, tmp_path, monkeypatch, capsys):
+    beats = [0.1 + 0.52 * k for k in range(80)]
+    song = Song(music=Music(bpm=60 / 0.52, beat_offset=0.1, beats=beats, drops=[Drop(time=beats[10])]), duration=42.0)
+    monkeypatch.setattr(cli, "_song", lambda path: song)
+    monkeypatch.setattr("editast.render.compiler.render_edit", lambda edit, clips, out, **kw: out)
+    (tmp_path / "song.wav").write_bytes(b"")
+    file = variant("hook-short").save(tmp_path / "v.edit.json")
+    render = ["render", str(file), "--clips", str(clips[0]), "-o", str(tmp_path / "x.mp4")]
+    assert main([*render, "--music", str(tmp_path / "song.wav"), "--fit"]) == 0
+    assert "take a song whose drop comes later" in " ".join(capsys.readouterr().err.split())
+    changed = variant("no-text")
+    changed.shots()[2].source_group = "Q"
+    changed.save(file)
+    assert main(render) == 0
+    assert "were changed since" in " ".join(capsys.readouterr().err.split())
 
 
 def test_cli_vary_writes_the_variants_and_names_the_skipped_ones(tmp_path, capsys):
@@ -502,7 +596,7 @@ def test_cli_vary_writes_the_variants_and_names_the_skipped_ones(tmp_path, capsy
     out = tmp_path / "ab"
     assert main(["vary", str(source), "-o", str(out)]) == 0
     assert sorted(p.name for p in out.iterdir()) == [
-        "clip.drop-early.edit.json", "clip.hook-long.edit.json", "clip.hook-short.edit.json"]
+        "clip.drop-early.edit.json", "clip.hook-long.edit.json", "clip.hook-short.edit.json", "clip.original.edit.json"]
     edit = Edit.load(out / "clip.hook-short.edit.json")
     assert edit.shots()[0].end == pytest.approx(2.1) and edit.provenance["vary"]["base"] == "clip.edit.json"
     printed = capsys.readouterr()
@@ -516,7 +610,8 @@ def test_cli_vary_only_makes_the_named_variants(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     sample(music=False).save("clip.edit.json")
     assert main(["vary", "clip.edit.json", "--only", "no-text", "hook-long"]) == 0
-    assert sorted(p.name for p in Path("out/vary").iterdir()) == ["clip.hook-long.edit.json", "clip.no-text.edit.json"]
+    assert sorted(p.name for p in Path("out/vary").iterdir()) == [
+        "clip.hook-long.edit.json", "clip.no-text.edit.json", "clip.original.edit.json"]
     assert "--fit" not in capsys.readouterr().err  # nothing to fit without a tempo
     assert main(["vary", "clip.edit.json", "--only", "shorter"]) == 1
     assert "unknown variant shorter" in capsys.readouterr().err

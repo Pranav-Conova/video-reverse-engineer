@@ -191,9 +191,12 @@ def fit_edit(template: Edit, song: Song, name: str = "", config: Optional[Analys
         notes.append(f"the song ends {overrun:.2f} s before the edit")
     if abs(math.log2(k)) > 0.3:
         notes.append(f"the template is stretched {1 / k:.2f}x ({tm.bpm:.1f} -> {tempo:.1f} BPM)")
+    # Counted from the first fit on: a footage plan (render/sources.py) needs to know which shots are left.
+    cut = len(template.shots()) - len(edit.shots()) + int((template.provenance.get("fit") or {}).get("shots_cut", 0))
     edit.provenance = {**edit.provenance, "fit": {
         "template": name, "song": song.source, "song_start": round(s, 4), "tempo": round(tempo, 3),
-        "drop": None if math.isnan(drop) else round(drop, 4), "cost": round(cost, 4)}}
+        "drop": None if math.isnan(drop) else round(drop, 4), "cost": round(cost, 4),
+        "shots_cut": cut}}
     edit.media.source = song.source or edit.media.source
     return Fit(edit=edit, song_start=s, tempo=tempo, drop=None if math.isnan(drop) else drop,
                trimmed=trimmed, overrun=overrun, cost=cost, template=name, notes=notes,

@@ -46,11 +46,15 @@ stopped. A shot that is gone, or uses more or less footage than in the base,
 would therefore change what later shots show. So ``provenance["footage"]``
 records the footage plan of the base, and
 :class:`~editast.render.sources.VideoClipSource` gives every shot of a variant
-the clip and the in-point it has in the base, given the same clips. After
-``--fit``, which moves every edit separately, shot lengths can differ by a
-frame and in-points by a few. Two exceptions: a shot that plays longer than in
-the base starts earlier when its clip is too short, and without its dissolve or
-slide a shot starts on the footage that the overlap began with.
+the clip and the in-point it has in the base, given the same clips.
+:func:`original` gives an unchanged copy of the base the same plan. Compare the
+variants with that copy: it also keeps the footage equal after ``--fit``, which
+can cut off opening shots, and at another frame rate. ``--fit`` moves every edit
+separately, so shot lengths can differ by a frame. Two exceptions: a shot that
+plays longer than in the base starts earlier when its clip is too short, and
+without its dissolve or slide a shot starts on the footage that the overlap
+began with. A variant whose shots were added, removed or relabelled by hand no
+longer fits the plan: it is rendered like any other edit.
 """
 
 from __future__ import annotations
@@ -67,6 +71,8 @@ from editast.render.compiler import footage_used, warp_edit
 from editast.render.sources import base_footage
 
 VARIANTS = ("hook-short", "hook-long", "drop-early", "hard-cuts", "no-effects", "no-text")
+
+ORIGINAL = "original"
 
 MIN_OPENING = 0.5  # s, the shortest opening shot a variant gets
 MIN_CHANGE = 0.2  # share of the opening's length that must change without a beat grid
@@ -115,17 +121,30 @@ def make_variants(edit: Edit, only: Optional[Iterable[str]] = None, base: str = 
     return out
 
 
+def original(edit: Edit, base: str = "") -> Variant:
+    """An unchanged copy of ``edit`` with the footage plan of its variants, to compare them with."""
+    copy = _numbered(edit)
+    variant = Variant(ORIGINAL, "nothing: compare the others with this one", copy, shots=list(range(len(copy.shots()))))
+    copy.provenance = {**copy.provenance,
+                       "vary": {"base": base or edit.media.source, "variant": ORIGINAL, "change": variant.change},
+                       "footage": _footage_plan(copy, variant)}
+    return variant
+
+
 def _footage_plan(source: Edit, variant: Variant) -> dict[str, Any]:
     """The base's use of footage, for :func:`editast.render.sources.base_footage` to read."""
     assert variant.edit is not None
-    if source.provenance.get("footage"):  # a variant of a variant: both show what the first edit shows
-        base, numbers = base_footage(source)
+    known = base_footage(source)
+    if known is not None:  # a variant of a variant: both show what the first edit shows
+        base, numbers = known
     else:
         base = [(shot.source_group, used) for shot, used in zip(source.shots(), footage_used(source))]
         numbers = list(range(len(base)))
     return {"base": [[group, round(seconds, 4)] for group, seconds in base],
             "shots": [[numbers[i], round(shot.duration, 4)]
-                      for i, shot in zip(variant.shots, variant.edit.shots())]}
+                      for i, shot in zip(variant.shots, variant.edit.shots())],
+            "bpm": source.music.bpm if source.music is not None else None,
+            "fit": source.provenance.get("fit")}  # these seconds are from after this fit
 
 
 # --------------------------------------------------------------------------- variants that move time

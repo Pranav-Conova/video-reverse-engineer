@@ -469,7 +469,7 @@ editast render out/vary/viral.hook-short.edit.json --clips my_footage/ --music m
 | `no-effects` | The same cuts without zooms, flashes, speed changes and other effects. |
 | `no-text` | No on-screen text. |
 
-Render the original and the variants with the same clips and the same song. Every shot that did not change then shows the same part of the same clip in all of them. With `--fit`, check that `render` names the same drop of the song for each version: a longer opening needs more music before the drop. `vary` sets up a fair comparison; it does not predict which version wins.
+`vary` also writes the edit itself as `viral.original.edit.json`. Render that one and the variants with the same clips, song and options. Every shot that did not change then shows the same part of the same clip in all of them. With `--fit`, check that `render` names the same drop of the song for each version: a longer opening needs more music before the drop. If it warns that the start of a variant is cut, the song's drop comes too early for the test: take another song. `vary` sets up a fair comparison; it does not predict which version wins.
 
 ### Can I use it just for scene detection, beat sync or BPM detection?
 
