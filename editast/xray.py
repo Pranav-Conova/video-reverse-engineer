@@ -17,6 +17,9 @@ The panel, from top to bottom:
 * **effects** and **text**;
 * the whole video in one strip.
 
+The effect and text lanes have room for a few that overlap. ``+2`` beside a lane means that two more are
+in view but not drawn; the line that says what the edit does right now counts all effects.
+
 Lanes without content are left out, which leaves more room for the picture. The panel is drawn with
 OpenCV's built-in font, which has ASCII letters only: other characters of on-screen texts are dropped.
 """
@@ -142,8 +145,10 @@ class _Panel:
         self.bpm = music.bpm if music else None
         effects = [(e.start, e.end, _effect_name(e)) for _, e in edit.effects()]
         texts = [(o.start, o.end, _ascii(o.text) or "text") for o in edit.overlays]
-        self.effects, n_effects = _stack(effects, 2 if self.wide else 3)
-        self.texts, n_texts = _stack(texts, 1 if self.wide else 2)
+        self.all_effects = sorted(effects)
+        self.effects, self.more_effects = _stack(effects, 2 if self.wide else 3)
+        self.texts, self.more_texts = _stack(texts, 1 if self.wide else 2)
+        n_effects, n_texts = len(self.effects), len(self.texts)
         self.rules = _rule_spans(edit, self.drops, self.duration)
 
         unit = height * (0.032 if self.wide else 0.024)
@@ -162,7 +167,8 @@ class _Panel:
         self.height = min(round(y + 0.35 * unit) // 2 * 2, height // 2)
 
         self.margin = round(0.4 * unit)
-        self.left = self.margin + max(_measure(name, self.cap)[2] for name in ("beats", "clips", "effects")) + self.margin
+        names = ["beats", "clips", "effects"] + ["text +9"] * (len(self.texts) == 1 and bool(self.more_texts))
+        self.left = self.margin + max(_measure(name, self.cap)[2] for name in names) + self.margin
         self.right = width - self.margin
         self.head = self.left + round(0.35 * (self.right - self.left))  # x of the playhead
         self.pps = (self.right - self.left) / SECONDS_SHOWN[self.wide]
@@ -197,7 +203,8 @@ class _Panel:
             y0, y1 = self.rows[name]
             if i % 2 == 0:
                 _box(img, self.left, y0, self.right, y1, STRIPE)
-            _write(img, name, self.left - self.margin, 0.5 * (y0 + y1), self.cap, MUTED, "right")
+            if name not in ("effects", "text"):  # these two change
+                _write(img, name, self.left - self.margin, 0.5 * (y0 + y1), self.cap, MUTED, "right")
         return img
 
     def draw(self, t: float) -> np.ndarray:
@@ -209,8 +216,8 @@ class _Panel:
         if "cuts" in self.rows:
             self._cuts(img, t)
         self._clips(img, t)
-        self._bars(img, t, "effects", self.effects, EFFECT)
-        self._bars(img, t, "text", self.texts, TEXT)
+        self._bars(img, t, "effects", self.effects, EFFECT, self.more_effects)
+        self._bars(img, t, "text", self.texts, TEXT, self.more_texts)
         y0 = next(self.rows[n][0] for n in ("beats", "cuts", "clips") if n in self.rows)
         y1 = self.rows["whole"][0]
         w = max(2, round(0.10 * self.cap)) * 2
@@ -309,9 +316,17 @@ class _Panel:
                 _box(lane, x0 - 1, 1, x1 + 1, h - 1, INK, max(2, round(0.15 * self.cap)))
 
     def _bars(self, img: np.ndarray, t: float, name: str, rows: Sequence[Sequence[tuple[float, float, str]]],
-              color: Color) -> None:
+              color: Color, more: Sequence[tuple[float, float, str]]) -> None:
         if name not in self.rows:
             return
+        y0, y1 = self.rows[name]
+        x, y, hidden = self.left - self.margin, 0.5 * (y0 + y1), self.not_drawn(more, t)
+        if hidden and len(rows) == 1:
+            _write(img, f"{name} +{hidden}", x, y, self.cap, INK, "right")
+        else:
+            _write(img, name, x, y - 0.8 * self.cap * bool(hidden), self.cap, MUTED, "right")
+            if hidden:
+                _write(img, f"+{hidden}", x, y + 0.8 * self.cap, self.cap, INK, "right")
         lane = self._lane(img, name)
         h = lane.shape[0] / len(rows)
         for i, row in enumerate(rows):
@@ -330,12 +345,14 @@ class _Panel:
     def shot_at(self, t: float) -> int:
         return max(0, bisect.bisect_right(self.starts, t + 1e-6) - 1)
 
+    def not_drawn(self, more: Sequence[tuple[float, float, str]], t: float) -> int:
+        """How many of the spans without a place in their lane would be in view at ``t``."""
+        return sum(self._visible(start, end, t) for start, end, _ in more)
+
     def happening(self, t: float) -> tuple[str, str]:
         """The transition and the effects to name at ``t``; each stays for at least :data:`HOLD` seconds."""
         cut = next((c for c in reversed(self.cuts) if c.start <= t < max(c.end, c.start + HOLD)), None)
-        names = []
-        for row in self.effects:
-            names += [label for start, end, label in row if start <= t < max(end, start + HOLD)]
+        names = [label for start, end, label in self.all_effects if start <= t < max(end, start + HOLD)]
         return ("" if cut is None else _cut_name(cut.kind)), ", ".join(dict.fromkeys(names))
 
     def rule_at(self, t: float) -> str:
@@ -366,7 +383,7 @@ class _Panel:
             x, end, y, big = self.margin, self.right, 0.5 * sum(self.rows["now"]), round(1.7 * self.cap)
         if cut:
             x += _write(img, cut, x, y, big, CUT) + 1.2 * big
-        effects = _first_words(effects, big, int(end - x)).rstrip(",")
+        effects = _names(effects, big, end - x)
         if effects:
             _write(img, effects, x, y, big, INK)
         if "rule" in self.rows:
@@ -428,16 +445,31 @@ def _rule_spans(edit: Edit, drops: Sequence[float], duration: float) -> list[tup
     return spans
 
 
-def _stack(items: list[tuple[float, float, str]], limit: int) -> tuple[list[list[tuple[float, float, str]]], int]:
-    """Sort overlapping spans into at most ``limit`` rows; spans that find no place are left out."""
+def _stack(items: list[tuple[float, float, str]],
+           limit: int) -> tuple[list[list[tuple[float, float, str]]], list[tuple[float, float, str]]]:
+    """Sort overlapping spans into at most ``limit`` rows; also returns the spans that found no place."""
     rows: list[list[tuple[float, float, str]]] = []
+    more: list[tuple[float, float, str]] = []
     for item in sorted(items):
         row = next((r for r in rows if r[-1][1] <= item[0] + 1e-9), None)
         if row is not None:
             row.append(item)
         elif len(rows) < limit:
             rows.append([item])
-    return rows, len(rows)
+        else:
+            more.append(item)
+    return rows, more
+
+
+def _names(text: str, cap: int, room: float) -> str:
+    """As many of the names in ``text`` (separated by commas) as fit into ``room`` px, and how many do not."""
+    names = text.split(", ") if text else []
+    for shown in range(len(names), -1, -1):
+        rest = [f"+{len(names) - shown}"] if shown < len(names) else []
+        line = ", ".join([*names[:shown], *rest])
+        if _measure(line, cap)[2] <= room:
+            return line
+    return ""
 
 
 def _first_words(text: str, cap: int, room: float) -> str:

@@ -10,10 +10,10 @@ import pytest
 
 from editast import xray
 from editast.ast.nodes import (
-    Drop, Edit, Freeze, MediaInfo, Music, Pan, Pattern, Section, Shake, Shot, Speed, TextOverlay, Timeline, Transition,
-    Zoom,
+    Drop, Edit, Flash, Freeze, MediaInfo, Music, Pan, Pattern, Section, Shake, Shot, Speed, TextOverlay, Timeline,
+    Transition, Zoom,
 )
-from editast.cli import main
+from editast.cli import CliError, _video_of, main
 from editast.media import VideoWriter, probe, read_video, write_wav
 
 FPS = 20
@@ -196,8 +196,37 @@ def test_text_helpers():
 
 
 def test_spans_are_stacked_and_limited():
-    rows, n = xray._stack([(0.0, 1.0, "a"), (0.5, 1.5, "b"), (1.0, 2.0, "c"), (0.6, 0.7, "d")], limit=2)
-    assert n == 2 and [[name for _, _, name in row] for row in rows] == [["a", "c"], ["b"]]
+    rows, more = xray._stack([(0.0, 1.0, "a"), (0.5, 1.5, "b"), (1.0, 2.0, "c"), (0.6, 0.7, "d")], limit=2)
+    assert more == [(0.6, 0.7, "d")] and [[name for _, _, name in row] for row in rows] == [["a", "c"], ["b"]]
+
+
+def test_what_does_not_fit_is_counted_not_hidden():
+    edit = make_edit()
+    edit.shots()[0].effects = [Zoom(start=0.1 * k, end=0.5, scale_to=1.0 + (-0.1) ** k) for k in range(5)]
+    edit.shots()[0].effects[4] = Flash(start=0.4, end=0.5)
+    panel = panel_of(edit)
+    assert sum(map(len, panel.effects)) + len(panel.more_effects) == len(edit.effects())
+    assert len(panel.more_effects) == 2 and panel.not_drawn(panel.more_effects, 0.45) == 2
+    assert panel.not_drawn(panel.more_effects, 60.0) == 0
+    assert "flash" in panel.happening(0.45)[1]  # it has no bar, but the headline names it
+    y0, y1 = panel.rows["effects"]
+    label = np.s_[y0:y1, :panel.left - panel.margin]
+    assert not np.array_equal(panel.draw(0.45)[label], panel.draw(60.0)[label])
+
+
+def test_names_that_do_not_fit_are_counted():
+    names = "zoom in, pan, rotate"
+    assert xray._names(names, 10, 10_000) == names and xray._names("", 10, 100) == ""
+    room = xray._measure("zoom in, pan, +1", 10)[2]
+    assert xray._names(names, 10, room) == "zoom in, pan, +1" and xray._names(names, 10, 1) == ""
+
+
+@pytest.mark.parametrize("source", ["//server/share/x.mp4", "\\\\server\\share\\x.mp4", "\\??\\UNC\\server\\x.mp4",
+                                    "/??/UNC/server/x.mp4"])
+def test_network_paths_in_an_edit_are_not_opened(source, monkeypatch):
+    monkeypatch.setattr(Path, "is_file", lambda self: pytest.fail(f"asked the network for {self}"))
+    with pytest.raises(CliError, match="--video"):
+        _video_of(make_edit(source=source), None)
 
 
 # --------------------------------------------------------------------------- command line

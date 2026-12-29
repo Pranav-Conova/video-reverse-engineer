@@ -311,7 +311,8 @@ def _video_of(edit: Edit, given: Optional[str]) -> Path:
             raise CliError(f"no such video file: {given}")
         return Path(given)
     source = edit.media.source
-    if source and Path(source).is_file():
+    # An edit can come from a stranger: opening a network path (//server, /??/UNC/server) would contact their server.
+    if source and not source.replace("\\", "/").startswith(("//", "/??/")) and Path(source).is_file():
         return Path(source)
     raise CliError(f"cannot find the video of this edit ({source or 'its source is not recorded'}); "
                    "give the file with --video")
