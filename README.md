@@ -55,6 +55,7 @@ Every viral edit follows a recipe: *hold the hook, build, then cut on every beat
 
 - 🔍 **Learn** exactly how a viral edit was built: every cut, effect and transition, aligned to the beat.
 - 📊 **Analyze at scale**: run 100 videos and find what the top performers have in common.
+- 📉 **Spot format drift**: see which editing habits are changing in your niche, and which are worn out.
 - 🔁 **Re-create**: pick a song, let `fit` choose the edit that suits it, and render it with your clips on the song's beats.
 - 🧪 **Diff and compare**: two edits, two versions, or your edit against the one that went viral.
 
@@ -151,6 +152,7 @@ editast analyze "https://..."       # any URL yt-dlp supports: YouTube, TikTok, 
 editast show out/clip/clip.edit.json --format tree   # tree | dsl | compact | json | summary
 editast batch videos/ -o out/batch  # what do many viral edits have in common?
 editast compare a.edit.json b.edit.json             # structural similarity of two edits
+editast drift --baseline out/september --recent out/december  # which editing habits changed, and which are worn out?
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
 editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
 editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f edl for Premiere)
@@ -190,6 +192,58 @@ Every shot becomes a clip on the timeline. Its source is an offline placeholder 
 Section starts (hook, build, drop) and the drop are chapter markers. Beats and styled transitions (whip, zoom, spin ...) are markers, so you can rebuild them in your editor. Dissolves and fades become cross-dissolves.
 
 In DaVinci Resolve use **File > Import > Timeline**. Final Cut Pro opens the FCPXML directly. Premiere Pro cannot read FCPXML: import the EDL with **File > Import**.
+
+### 📉 See when a format wears out
+
+Is the recipe that worked in September still working, or is everyone using it by now? `drift` compares two sets of analysed edits (last quarter against this month, your videos against a competitor's) and shows which editing habits moved:
+
+```bash
+editast batch september/ -o out/september && editast batch december/ -o out/december
+editast drift --baseline out/september --recent out/december -o out/drift
+editast drift --baseline out/september --recent out/december --candidate my_draft.edit.json   # is my draft fresh?
+```
+
+Example output (shortened, from two sets of made-up edits):
+
+```text
+                format drift: 12 baseline vs 10 recent video(s)
+
+  feature                      baseline   recent    change   drift   status
+ ──────────────────────────────────────────────────────────────────────────────
+  hook (opening shot)            3.53 s   1.92 s      -46%    0.75   saturated
+  median shot                    0.88 s   0.62 s      -30%    1.00   drifting
+  cut rate                       56/min   79/min      +42%    1.00   drifting
+  speed-up at the drop             1.5x     1.2x      -16%    0.50   drifting
+  transitions: whip                  4%      25%   +21 pts    0.20   drifting
+  videos with rotate effects        58%      30%   -28 pts    0.08   stable
+  patterns: hook_text               33%     100%   +67 pts    0.55   saturated
+
+      drift: 0 = what chance alone gives, 1 = the two sets do not overlap
+overall: drifting, drift 0.58 (7 drifting, 2 saturated, 3 stable, 0 inconclusive)
+- hook (opening shot) got shorter: 3.53 s -> 1.92 s (-46%); half of the recent videos are at 1.87 s to 2.04 s (2.91 s to 4.17 s before)
+- 100% of the recent videos open with on-screen hook text in the first second (33% before)
+- transitions: whip +21 pts (4% -> 25%), hard cut -20 pts (80% -> 61%)
+candidate mine_edit: novel, novelty 0.37, saturation 0.63
+- closest: dec_00 (0.66), dec_02 (0.62), dec_08 (0.62)
+```
+
+- **drifting**: the habit moved by more than chance explains, and a number by at least 5% (3 points for a share). **saturated**: it moved, and the recent videos now nearly all do it the same way, a sign of a worn-out format. **stable**: no shift found, but a small set can miss one. **inconclusive**: it may have moved (a median by 25% or 10 points, a share of the videos by 50 points), but chance could explain it, or too few videos have it at all.
+- **Drift** runs from 0 (what two random halves of the same videos would show) to 1 (the two sets do not overlap). Every video counts once, and testing 12 features at a time is corrected for.
+- **Transitions and effects** are compared by their share of the cuts or effects and by the share of videos that use them; the table shows whichever moved more clearly. `has_music` and `has_drop` under `patterns` tell when a habit is gone altogether.
+- **`--candidate`** scores the novelty of one edit from 0 (a copy of what is out there) to 1 (nothing like it) by its three most similar recent videos. A mean similarity of 0.80 or more is `saturated`, from 5 recent videos on. Otherwise it takes 9: the edit is `novel` or `saturated` if it is among the 10% least or most similar when it and the recent videos are ranked together.
+- **Use enough videos.** Under 5 a side nothing gets a verdict. 5 a side reveal only near-complete changes; aim for 20.
+
+It works on the `.edit.json` files alone: no video, GPU or network needed. You get the table above, an HTML report with one dot per video (`drift.report.html`) and `drift.json`:
+
+| Key in `drift.json` | What it holds |
+|---|---|
+| `overall` | mean `drift`, `status`, and the names of the features by status |
+| `features` | per feature: `status`, `drift`, `distance`, `p_value`, `q_value`, a `summary` in words, and either the median, quartiles, every video's value and the `size` of the change, or the share of each transition, effect or pattern (`shares`; `basis` says whether the share of the cuts or of the videos moved) |
+| `baseline`, `recent` | the `videos` that counted, and their mean `similarity` to each other |
+| `candidate` | `verdict`, `novelty`, `saturation`, the `nearest` recent videos, and what is unusual about it (`numbers`, `kinds`) |
+| `warnings` | small sets, skipped files, repeated videos, sets analysed with different settings |
+
+From Python: `editast.drift.compare_cohorts(baseline, recent, candidate)` takes `(name, edit)` pairs and returns the same report. `DriftReport.model_json_schema()` describes every key.
 
 ### 🐍 Use it from Python
 

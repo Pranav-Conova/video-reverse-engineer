@@ -479,7 +479,11 @@ def similarity(a: Edit, b: Edit) -> float:
     and density, and transition mix. Components undefined for either edit
     (e.g. on-beat ratio without music) are left out.
     """
-    sa, sb = edit_signature(a), edit_signature(b)
+    return signature_similarity(edit_signature(a), edit_signature(b))
+
+
+def signature_similarity(sa: dict[str, Any], sb: dict[str, Any]) -> float:
+    """:func:`similarity` from the two :func:`edit_signature`, for comparing many edits with each other."""
     parts = {
         "pacing_shape": _intersection(sa["pacing_shape"], sb["pacing_shape"]),
         "pacing_rate": _ratio(sa["cuts_per_second"], sb["cuts_per_second"]),
