@@ -55,6 +55,7 @@ Every viral edit follows a recipe: *hold the hook, build, then cut on every beat
 
 - 🔍 **Learn** exactly how a viral edit was built: every cut, effect and transition, aligned to the beat.
 - 📊 **Analyze at scale**: run 100 videos and find what the top performers have in common.
+- 📉 **Spot format drift**: see which editing habits are changing in your niche, and which are worn out.
 - 🔁 **Re-create**: pick a song, let `fit` choose the edit that suits it, and render it with your clips on the song's beats.
 - 🧪 **Diff and compare**: two edits, two versions, or your edit against the one that went viral.
 
@@ -117,6 +118,20 @@ shot s4 2.1667s..4.20s frames 65..126 beats 3.93 group A {
 transition t3 whip 2.1667s..2.20s s3->s4
 ```
 
+### Watch a video with its edit running underneath
+
+`editast xray` turns the AST back into something you can see and hear: the video on top, and its timeline moving past a fixed playhead below, in sync.
+
+```bash
+editast xray out/clip/clip.edit.json --video clip.mp4   # -> out/clip.xray.mp4, with sound
+```
+
+![A frame of an X-ray video: a film trailer plays on top, and below it a playhead crosses the beats, cuts, clips, effects and texts of its edit](https://raw.githubusercontent.com/Pranav-Conova/video-reverse-engineer/main/docs/xray.jpg)
+
+<sub>The trailer of Sintel as an X-ray (© Blender Foundation, <a href="https://durian.blender.org">durian.blender.org</a>, CC BY 3.0).</sub>
+
+It shows the beats, every cut (a filled dot is on the beat) and the clips as a film strip, where the letters of the clip on screen light up wherever the edit returns to it. Effects, texts and the rule behind what you see run along. Use it to explain an edit, or to check an analysis: a cut that was missed or invented is obvious when it plays. The result contains the original video, so publish it only where you may use that video.
+
 ## 🚗 What 10 viral car edits have in common
 
 We ran the tool on the 10 most-viewed car edits from a set of YouTube Shorts searches (**1.1M to 9.4M views**) with one command:
@@ -148,15 +163,61 @@ Per-video tables and frame-by-frame accuracy notes: [examples/youtube-car-edits]
 ```bash
 editast analyze clip.mp4            # -> out/clip/clip.edit.json, clip.edit, clip.report.html
 editast analyze "https://..."       # any URL yt-dlp supports: YouTube, TikTok, Instagram ...
+editast xray out/clip/clip.edit.json --video clip.mp4   # play the video with its edit running underneath, in sync
 editast show out/clip/clip.edit.json --format tree   # tree | dsl | compact | json | summary
+editast flashcheck remix.mp4        # does it flash faster than the photosensitivity limits allow?
 editast batch videos/ -o out/batch  # what do many viral edits have in common?
+editast retention out/clip/clip.edit.json retention.csv  # which edit decision sits where viewers leave?
 editast compare a.edit.json b.edit.json             # structural similarity of two edits
+editast drift --baseline out/september --recent out/december  # which editing habits changed, and which are worn out?
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
+editast shotlist out/clip/clip.edit.json            # what to film to remake it: footage, camera and text per clip
 editast render out/clip/clip.edit.json --clips my_footage/ --music song.mp3 --fit -o remix.mp4
+editast vary out/clip/clip.edit.json                # variants for an A/B test, each with one editing decision changed
 editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci Resolve / Final Cut (-f xml or -f edl for Premiere)
+editast midi out/clip/clip.edit.json                # -> clip.mid: tempo, bars and every cut, to write music that fits
 editast bench --n 5                 # score the analyzers on synthetic ground truth
 editast schema -o edit.schema.json  # JSON Schema of the Edit AST
 ```
+
+### 👀 Find the cut that loses your viewers
+
+YouTube Studio shows *when* viewers leave. `retention` shows what the edit did at that moment. Export the video's audience retention from Studio as `.csv` (it downloads a `.zip`), then:
+
+```bash
+editast analyze my_video.mp4
+editast retention out/my_video/my_video.edit.json "Audience retention.zip"
+```
+
+Example output (a real edit with a made-up curve):
+
+```text
+ youtube_kDdC6N4Q8O8: 32.1 s, seen in steps of 0.32 s
+  section     from       to       viewers   change
+ ──────────────────────────────────────────────────
+  hook       0.0 s    2.3 s   100% -> 82%     -18%
+  build      2.3 s    6.2 s    82% -> 73%     -11%
+  drop       6.2 s   27.2 s    73% -> 54%     -26%
+  outro     27.2 s   32.1 s    54% -> 51%      -6%
+average viewed: 63% of the video; still watching after 3 s: 79%
+10.11-10.43 s, drop: viewers leave, -5.2% (normal here: -0.4%)
+  on screen: shot s4 for 3.9 s
+  the edit: 9.35 s: zoom, 10.00 s: zoom
+25.52-25.84 s, drop: viewers stay or come back, +3.5% (normal here: -0.4%)
+  on screen: shot s8 for 0.7 s
+  the edit: 24.84 s: cut, 25.14 s: zoom, 25.52 s: dissolve transition + pan, 25.77 s: zoom
+19.42-19.74 s, drop: viewers leave, -3.9% (normal here: -0.4%)
+  on screen: shot s6 for 0.3 s
+  the edit: 18.87 s: zoom, 19.14 s: cut + pan, 19.29 s: zoom, 19.46 s: blur and 2 more
+```
+
+A moment is listed when viewers leave, or come back, clearly faster than in the parts around it and than the curve jitters anyway, so a video that loses viewers steadily gets no list, or now and then one weak moment by chance. When a replayed part ends and the curve only falls back to its trend, the list says so instead of blaming the edit. You also get `<name>.retention.json`, and `<name>.retention.html`: the timeline report with the curve drawn under your cuts, effects and beats.
+
+- **Input**: Studio's `.zip` or `.csv` export, a YouTube Analytics API result, or your own `.csv` with the columns `time` (seconds) and `retention` (%) and at least 20 rows, for platforms without an export.
+- **Few views**: the number of views is worked out from the values of the curve. With a small audience it takes a bigger drop to be listed, and under 100 views you get a warning.
+- **Whole percentages** do not tell the number of views, so only large drops are listed: about 6% with most viewers left, 10% with half and 20-25% with a fifth of them left, more where the curve is steep. Give one or two decimals if you can.
+- **Resolution**: the curve has about 100 points, so it sees 0.3 s of a 30 s Short but only 6 s of a 10 minute video. A section shorter than that gets no number.
+- A drop-off next to a cut is a lead to test in your next edit, not proof that the cut caused it.
 
 ### 🔁 Turn any edit into a video template
 
@@ -169,6 +230,25 @@ editast render out/viral/viral.edit.json --clips my_footage/ --music my_song.mp3
 
 `--fit` moves every cut and effect onto your song's detected beats and starts the song where the viral edit's drop lands on your song's drop, so the structure of the edit hits *your* beats. (`--retime` only changes the tempo.) The loop is tested end to end: analyze → re-time → render → analyze again recovers the new song's tempo and every cut.
 
+No footage yet? `shotlist` says what to film. For every clip of the edit it lists the length you need (counted the way `render` uses it up), what the camera does, what is added in the edit, and where text goes. This is one of the five clips of the BMW edit above:
+
+```bash
+editast shotlist out/viral/viral.edit.json --video viral.mp4 -o out/viral
+```
+
+```text
+14.4 s, 23 shots from 5 clips, at least 14.3 s to film, vertical 500x1080
+...
+Clip 4: at least 2.4 s in 5 pieces, the longest 0.6 s
+  Shots 6, 10, 14, 18, 22, the first at 0:04.7
+  Film it: still camera (shot 10)
+  Film it or add it later: pan left and tilt down (shots 14, 18)
+  Slow motion: about 0.71x in shots 14, 22. Film at 50 fps to keep it smooth
+  In the edit: zoom out (shots 6, 14, 18, 22); RGB split (shots 14, 18, 22)
+```
+
+With `-o` it also writes a table for Google Sheets or Notion and a page to print or open on your phone, with a frame of the original video for every clip. The list cannot know the subject, the shot size or the light; those frames show them. The lengths belong to the edit's own tempo: for another song, run `editast fit` first and list the edit it writes.
+
 Not sure which edit suits your song? Give `fit` a folder of analysed edits and it ranks them by how little each has to be stretched or trimmed:
 
 ```bash
@@ -176,20 +256,91 @@ editast fit my_song.mp3 examples/youtube-car-edits -o out/fit
 editast render out/fit/my_song.<best>.edit.json --clips my_footage/ --music my_song.mp3 --music-start <S> -o mine.mp4
 ```
 
+### ⚡ Check an edit for unsafe flashing
+
+Fast flashing can trigger seizures in people with photosensitive epilepsy, and 7 of the 10 viral car edits above use flash frames. Check a video before you publish it:
+
+```bash
+editast flashcheck party.mp4 --edit party.edit.json -o out/
+```
+
+```text
+party.mp4: 8.0 s, 240 frames at 30 fps
+over the limit: 5 flashes in the second from 3.97 s (3 are allowed)
+- 3.97-5.00 s: up to 5 flashes a second over 100% of the frame (general); in the edit: 5 flash transitions (t3, t4, t5, t6, t7), 1 cut (t8)
+```
+
+It measures the frames against the limits of [WCAG 2.2](https://www.w3.org/TR/WCAG22/#dfn-general-flash-and-red-flash-thresholds) and [ITU-R BT.1702](https://www.itu.int/rec/R-REC-BT.1702-3-202311-I): more than three flashes, or red flashes, in any one second over more than a quarter of the frame, also when several areas flash in turn. With `--edit` it names the cuts, flashes and inverts behind each one, so you know what to slow down or soften. The exit code is 1 when the video is over the limit, so a publishing script can stop there. `-o` also writes `party.flashes.json`.
+
+This is a screening aid, not a certified test such as Harding FPA. "No flashing above the limits found" does not mean that a video is harmless for everyone: stripes and HDR are not checked, and on a large screen a smaller flashing area can already be too much.
+
 ### 🎬 Open the edit in DaVinci Resolve, Premiere or Final Cut
 
 ```bash
 editast export out/viral/viral.edit.json                 # FCPXML: clips, dissolves, markers on beats and the drop
 editast export out/viral/viral.edit.json -f edl          # CMX 3600 EDL: cuts only, opens almost anywhere
 editast export out/viral/viral.edit.json -f edl --drop-frame  # drop-frame timecode at 29.97 or 59.94 fps
+editast export out/viral/viral.edit.json -f otio         # OpenTimelineIO: the same content as the FCPXML
 editast export out/viral/viral.edit.json --clip A=footage/drift.mp4 --clip B=footage/onboard.mov  # link your own clips
 ```
 
 Every shot becomes a clip on the timeline. Its source is an offline placeholder named after the shot's source group (`A.mov`, `B.mov` ...): shots that look like the same footage share a placeholder. Relink the placeholders to your own clips, or name them up front with `--clip GROUP=PATH`, and the edit becomes a template you can finish by hand. Relink them all to the original video and the timeline replays the original edit, because each clip starts at the shot's time in that video. Your own clips must be at least as long as the original video for that to line up; otherwise slip each clip after relinking.
 
-Section starts (hook, build, drop) and the drop are chapter markers. Beats and styled transitions (whip, zoom, spin ...) are markers, so you can rebuild them in your editor. Dissolves and fades become cross-dissolves.
+Section starts (hook, build, drop) and the drop are chapter markers. Beats and styled transitions (whip, zoom, spin ...) are markers, so you can rebuild them in your editor. Dissolves and fades become cross-dissolves. **OpenTimelineIO** (`-f otio`) has the same content; according to their release notes and announcements, DaVinci Resolve 18.5+, Avid Media Composer 2025.6+, Kdenlive 25.04+ and recent versions of Premiere Pro import it. It has no field for the frame size, so create a project in the video's size first. Kdenlive does not ask for missing files on import, so name all your clips with `--clip` there.
 
 In DaVinci Resolve use **File > Import > Timeline**. Final Cut Pro opens the FCPXML directly. Premiere Pro cannot read FCPXML: export with `editast export ... -f xml` to write Final Cut Pro 7 XML with the dissolves and markers, or import the EDL, which has cuts only. Nobody has imported that XML into Premiere Pro or DaVinci Resolve yet.
+
+### 📉 See when a format wears out
+
+Is the recipe that worked in September still working, or is everyone using it by now? `drift` compares two sets of analysed edits (last quarter against this month, your videos against a competitor's) and shows which editing habits moved:
+
+```bash
+editast batch september/ -o out/september && editast batch december/ -o out/december
+editast drift --baseline out/september --recent out/december -o out/drift
+editast drift --baseline out/september --recent out/december --candidate my_draft.edit.json   # is my draft fresh?
+```
+
+Example output (shortened, from two sets of made-up edits):
+
+```text
+                format drift: 12 baseline vs 10 recent video(s)
+
+  feature                      baseline   recent    change   drift   status
+ ──────────────────────────────────────────────────────────────────────────────
+  hook (opening shot)            3.53 s   1.92 s      -46%    0.75   saturated
+  median shot                    0.88 s   0.62 s      -30%    1.00   drifting
+  cut rate                       56/min   79/min      +42%    1.00   drifting
+  speed-up at the drop             1.5x     1.2x      -16%    0.50   drifting
+  transitions: whip                  4%      25%   +21 pts    0.20   drifting
+  videos with rotate effects        58%      30%   -28 pts    0.08   stable
+  patterns: hook_text               33%     100%   +67 pts    0.55   saturated
+
+      drift: 0 = what chance alone gives, 1 = the two sets do not overlap
+overall: drifting, drift 0.58 (7 drifting, 2 saturated, 3 stable, 0 inconclusive)
+- hook (opening shot) got shorter: 3.53 s -> 1.92 s (-46%); half of the recent videos are at 1.87 s to 2.04 s (2.91 s to 4.17 s before)
+- 100% of the recent videos open with on-screen hook text in the first second (33% before)
+- transitions: whip +21 pts (4% -> 25%), hard cut -20 pts (80% -> 61%)
+candidate mine_edit: novel, novelty 0.37, saturation 0.63
+- closest: dec_00 (0.66), dec_02 (0.62), dec_08 (0.62)
+```
+
+- **drifting**: the habit moved by more than chance explains, and a number by at least 5% (3 points for a share). **saturated**: it moved, and the recent videos now nearly all do it the same way, a sign of a worn-out format. **stable**: no shift found, but a small set can miss one. **inconclusive**: it may have moved (a median by 25% or 10 points, a share of the videos by 50 points), but chance could explain it, or too few videos have it at all.
+- **Drift** runs from 0 (what two random halves of the same videos would show) to 1 (the two sets do not overlap). Every video counts once, and testing 12 features at a time is corrected for.
+- **Transitions and effects** are compared by their share of the cuts or effects and by the share of videos that use them; the table shows whichever moved more clearly. `has_music` and `has_drop` under `patterns` tell when a habit is gone altogether.
+- **`--candidate`** scores the novelty of one edit from 0 (a copy of what is out there) to 1 (nothing like it) by its three most similar recent videos. A mean similarity of 0.80 or more is `saturated`, from 5 recent videos on. Otherwise it takes 9: the edit is `novel` or `saturated` if it is among the 10% least or most similar when it and the recent videos are ranked together.
+- **Use enough videos.** Under 5 a side nothing gets a verdict. 5 a side reveal only near-complete changes; aim for 20.
+
+It works on the `.edit.json` files alone: no video, GPU or network needed. You get the table above, an HTML report with one dot per video (`drift.report.html`) and `drift.json`:
+
+| Key in `drift.json` | What it holds |
+|---|---|
+| `overall` | mean `drift`, `status`, and the names of the features by status |
+| `features` | per feature: `status`, `drift`, `distance`, `p_value`, `q_value`, a `summary` in words, and either the median, quartiles, every video's value and the `size` of the change, or the share of each transition, effect or pattern (`shares`; `basis` says whether the share of the cuts or of the videos moved) |
+| `baseline`, `recent` | the `videos` that counted, and their mean `similarity` to each other |
+| `candidate` | `verdict`, `novelty`, `saturation`, the `nearest` recent videos, and what is unusual about it (`numbers`, `kinds`) |
+| `warnings` | small sets, skipped files, repeated videos, sets analysed with different settings |
+
+From Python: `editast.drift.compare_cohorts(baseline, recent, candidate)` takes `(name, edit)` pairs and returns the same report. `DriftReport.model_json_schema()` describes every key.
 
 ### 🐍 Use it from Python
 
@@ -204,6 +355,16 @@ if edit.music:
 for pattern in edit.patterns:
     print(pattern.description)   # e.g. "In the drop, the edit cuts every beat ..."
 ```
+
+### 🤖 Use it from an AI agent
+
+The repository contains an [Agent Skill](https://agentskills.io) that teaches coding agents such as Claude Code, Codex and Cursor to use `editast`:
+
+```bash
+npx skills add Pranav-Conova/video-reverse-engineer
+```
+
+Or copy the folder `skills/editast` to your agent's skills folder (`~/.claude/skills/` for Claude Code). Then ask in plain words: *"How is this Short edited?"*, *"Cut my clips like this video, on this song"* or *"What do these ten edits have in common?"*
 
 ## ⚙️ How it works
 
@@ -341,9 +502,33 @@ Yes. The audio analyzer measures tempo (BPM), beats, downbeats, onsets, drops an
 
 Analyze the edit, then render it with your clips: `editast render viral.edit.json --clips my_footage/ --music my_song.mp3 --fit -o mine.mp4`. `--fit` moves every cut and effect onto your song's beats and lines up the drops. To choose which edit suits a song, run `editast fit my_song.mp3 <folder of edits>`.
 
+### How do I make my own music for an edit?
+
+`editast midi viral.edit.json` writes the edit as a MIDI file that music programs can open: the tempo and bars follow the beats of the edit, markers name its sections and the drop, and every cut, transition, effect and text is a drum hit at its exact time. With `--steady` the file has one steady tempo from the first beat on instead, which is easier to write to. The command prints that tempo: set it by hand if your program only reads the first tempo of a file, which covers the time before the first beat. Write a track that hits the same moments, then put it under your version with `editast render viral.edit.json --clips my_footage/ --music my_track.wav -o mine.mp4`.
+
 ### Can I make a CapCut-style template from any video?
 
 Yes, that is what `analyze` followed by `render` does. `editast analyze` turns the edit into an Edit AST, which works as a template: `editast render` keeps its cuts, transitions, zooms and beat timing and fills it with your clips and your song. It renders an MP4 directly; it does not create a project file for the CapCut app. To finish the edit in DaVinci Resolve, Final Cut or Premiere instead, `editast export` writes it as an FCPXML or EDL timeline.
+
+### How do I A/B test an edit?
+
+Is the opening too long? Do the transitions help at all? `vary` writes copies of an edit that each change exactly **one** editing decision, so you can post them against each other, for example as Instagram [trial reels](https://about.fb.com/news/2024/12/trial-reels-try-content-non-followers/) or in an ad split test:
+
+```bash
+editast vary out/viral/viral.edit.json                                # all variants -> ./out/vary
+editast vary out/viral/viral.edit.json --only hook-short no-text      # or just some
+editast render out/vary/viral.hook-short.edit.json --clips my_footage/ --music my_song.mp3 --fit -o hook_short.mp4
+```
+
+| Variant | The one thing that changes |
+|---|---|
+| `hook-short`, `hook-long` | The opening shot is about half / twice as long, by whole beats. What is inside it (text, zooms) is squeezed or stretched with it; everything after it keeps its place in the song. |
+| `drop-early` | Whole shots leave the build, so the drop comes sooner. |
+| `hard-cuts` | Every styled transition is a hard cut. |
+| `no-effects` | The same cuts without zooms, flashes, speed changes and other effects. |
+| `no-text` | No on-screen text. |
+
+`vary` also writes the edit itself as `viral.original.edit.json`. Render that one and the variants with the same clips, song and options. Every shot that did not change then shows the same part of the same clip in all of them. With `--fit`, check that `render` names the same drop of the song for each version: a longer opening needs more music before the drop. If it warns that the start of a variant is cut, the song's drop comes too early for the test: take another song. `vary` sets up a fair comparison; it does not predict which version wins.
 
 ### Can I use it just for scene detection, beat sync or BPM detection?
 

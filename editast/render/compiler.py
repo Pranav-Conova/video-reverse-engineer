@@ -142,6 +142,27 @@ def source_positions(shot: Shot, fps: float, frames: Optional[tuple[int, int]] =
     return np.concatenate([[0.0], np.cumsum(step[:-1])])
 
 
+def _positions_with_handles(shot: Shot, own: tuple[int, int], pre: int, post: int, fps: float) -> np.ndarray:
+    """Source positions of a shot's own frames and its handle frames, counted from the first of them."""
+    pos = source_positions(shot, fps, own)
+    tail = (pos[-1] + 1.0 if pos.size else 0.0) + np.arange(post, dtype=float)
+    positions = np.concatenate([np.arange(-pre, 0, dtype=float), pos, tail])
+    return positions - positions[0] if positions.size else positions  # non-decreasing: the first is the in-point
+
+
+def _source_frames(positions: np.ndarray) -> int:
+    """Consecutive source frames that cover ``positions``."""
+    return int(math.ceil(positions[-1] - 1e-6)) + 1 if positions.size else 0
+
+
+def footage_used(edit: Edit) -> list[float]:
+    """Seconds of source footage each shot takes when ``edit`` is rendered at its own frame rate."""
+    _, fps, n = output_format(edit)
+    tl = _plan_timeline(edit, fps, n)
+    return [_source_frames(_positions_with_handles(shot, own, pre, post, fps)) / fps
+            for shot, own, pre, post in zip(tl.shots, tl.own, tl.pre, tl.post)]
+
+
 def output_format(edit: Edit, size: Optional[Size] = None, fps: Optional[float] = None) -> tuple[Size, float, int]:
     """``((width, height), fps, n_frames)`` of the rendered video.
 
@@ -413,7 +434,7 @@ class _Footage:
         self._buf: list[np.ndarray] = []  # _buf[k] is source frame _base + k
         self._base = 0
         self._iter: Optional[Iterator[np.ndarray]] = None
-        n_src = int(math.ceil(positions[-1] - 1e-6)) + 1 if positions.size else 0
+        n_src = _source_frames(positions)
         if isinstance(source, SubframeSource):
             self._subframe = True
         else:
@@ -487,11 +508,7 @@ class _ShotRenderer:
         self.size = size
         self.first = own[0] - pre
         self.last = own[1] + post  # exclusive
-        pos = source_positions(shot, fps, own)
-        tail = (pos[-1] + 1.0 if pos.size else 0.0) + np.arange(post, dtype=float)
-        positions = np.concatenate([np.arange(-pre, 0, dtype=float), pos, tail])
-        positions -= positions[0]  # non-decreasing, so the first position is the in-point
-        self._footage = _Footage(shot, positions, source, size)
+        self._footage = _Footage(shot, _positions_with_handles(shot, own, pre, post, fps), source, size)
         self._plan_effects(fps)
 
     def _plan_effects(self, fps: float) -> None:
@@ -727,22 +744,25 @@ def render_frames(
     live: dict[int, _ShotRenderer] = {}
     created = -1
 
-    def get(i: int) -> _ShotRenderer:
+    def create(i: int) -> None:
         nonlocal created
         while created < i:  # create renderers in shot order so sources see shots in sequence
             created += 1
             own = tl.own[created]
-            if own[1] - own[0] + tl.pre[created] + tl.post[created] > 0:
+            if own[1] - own[0] + tl.pre[created] + tl.post[created] > 0:  # a very short shot may get no frame
                 say(f"rendering shot {created + 1}/{len(tl.shots)}")
                 live[created] = _ShotRenderer(tl.shots[created], own, tl.pre[created], tl.post[created],
                                               source, size, fps)
+
+    def get(i: int) -> _ShotRenderer:
+        create(i)
         return live[i]
 
     try:
         for f in range(n):
             for i in range(created + 1, len(tl.shots)):  # shots whose handles start here (dissolve)
                 if first_needed[i] <= f:
-                    get(i)
+                    create(i)
                 else:
                     break
             t_idx = int(active[f])

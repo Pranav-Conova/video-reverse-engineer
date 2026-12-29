@@ -1,9 +1,11 @@
 """Export an Edit AST as a timeline that editing apps can open.
 
-Two formats:
+Four formats:
 
 ``edl``     CMX 3600 EDL: cuts only. Opens almost everywhere (DaVinci Resolve,
             Premiere Pro, Avid, Final Cut via converters).
+``otio``    OpenTimelineIO: the content of ``fcpxml`` as open JSON that
+            several apps read (see :mod:`editast.otio`).
 ``fcpxml``  FCPXML 1.10: clips, cross-dissolves for dissolves and fades, and
             markers on sections, beats, the drop and styled transitions.
             Opens in DaVinci Resolve and Final Cut Pro.
@@ -30,8 +32,8 @@ from xml.etree import ElementTree as ET
 
 from editast.ast.nodes import Edit, Shot, Transition
 
-ExportFormat = Literal["edl", "fcpxml", "xml"]
-FORMATS: tuple[ExportFormat, ...] = ("edl", "fcpxml", "xml")
+ExportFormat = Literal["edl", "fcpxml", "otio", "xml"]
+FORMATS: tuple[ExportFormat, ...] = ("edl", "fcpxml", "otio", "xml")
 
 #: Transition kinds exported as a cross-dissolve in FCPXML. Other styled
 #: transitions (whip, zoom, spin ...) are effects an editor rebuilds by hand,
@@ -491,11 +493,17 @@ def to_xmeml(edit: Edit, fps: Optional[float] = None, title: Optional[str] = Non
 
 
 def export(edit: Edit, fmt: ExportFormat, **kwargs) -> str:
-    """Render ``edit`` in ``fmt`` (``"edl"``, ``"fcpxml"`` or ``"xml"``)."""
+    """Render ``edit`` in ``fmt`` (``"edl"``, ``"fcpxml"``, ``"otio"`` or ``"xml"``)."""
     if fmt == "edl":
         kwargs.pop("media_dir", None)
         kwargs.pop("beat_markers", None)
         return to_edl(edit, **kwargs)
+    if fmt == "otio":
+        from editast.otio import to_otio  # that module builds on this one
+
+        if kwargs.pop("drop_frame", False):
+            raise ExportError("drop-frame timecode is only available for EDL")
+        return to_otio(edit, **kwargs)
     if fmt == "fcpxml":
         if kwargs.pop("drop_frame", False):
             raise ExportError("drop-frame timecode is only available for EDL")
