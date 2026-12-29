@@ -5,6 +5,7 @@ Commands
 ``analyze SOURCE``      video file or URL -> ``<stem>.edit.json``, ``<stem>.edit`` (EditScript)
                         and ``<stem>.report.html``; prints the tree and a summary.
 ``show FILE``           print a saved edit (``.json`` or ``.edit``) as tree / dsl / compact / json / summary.
+``flashcheck VIDEO``    check a finished video for flashing above the photosensitivity limits; exit code 1 if over.
 ``render TEMPLATE``     replay an edit over your own clips (optionally retimed or fitted to new music).
 ``fit SONG TEMPLATES``  fit analysed edits to a song (tempo, drop) and write the best one's AST.
 ``bench``               synthetic benchmark: generate edits with a known AST, analyse, score.
@@ -319,6 +320,30 @@ def cmd_show(args: argparse.Namespace, ui: _Ui) -> int:
         tree = _require("editast.report.tree", "the tree view")
         tree.print_tree(edit, console=ui.out)
     return 0
+
+
+def cmd_flashcheck(args: argparse.Namespace, ui: _Ui) -> int:
+    from editast.media import MediaError
+
+    flashes = _require("editast.flashes", "the flash check")
+    video = Path(args.video)
+    if not video.is_file():
+        raise CliError(f"no such video file: {video}")
+    edit = _load_edit(args.edit) if args.edit else None
+    try:
+        report = flashes.check_flashes(video, edit)
+    except MediaError as exc:
+        raise CliError(str(exc).splitlines()[0].rstrip(":")) from exc
+    ui.out.print(Text(f"{report.source}: {report.duration:.1f} s, {report.frames} frames at {report.fps:g} fps"))
+    styles = {"over_limit": "bold red", "extended": "yellow"}
+    for i, line in enumerate(flashes.summary_lines(report)):
+        ui.out.print(Text(line, style=styles.get(report.verdict, "") if i == 0 else ""), soft_wrap=True)
+    for warning in report.warnings:
+        ui.warn(warning)
+    if args.output:
+        path = Path(args.output) / f"{_stem(video)}.flashes.json"
+        ui.out.print(Text(f"wrote {_write_json(path, report.model_dump(mode='json'))}"))
+    return 1 if report.verdict == "over_limit" else 0
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -777,6 +802,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("file")
     p.add_argument("--format", "-f", choices=("tree", "dsl", "compact", "json", "summary"), default="tree")
     p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("flashcheck", help="check a video for flashing above the photosensitivity limits")
+    p.add_argument("video", help="finished video file; the exit code is 1 when it is over the limits")
+    p.add_argument("--edit", metavar="FILE", help="edit of this video (.json or .edit): names the decisions that flash")
+    p.add_argument("-o", "--output", metavar="OUT_DIR", help="also write <video>.flashes.json to this folder")
+    p.set_defaults(func=cmd_flashcheck)
 
     p = sub.add_parser("render", help="render an edit template with your own clips")
     p.add_argument("template", help="edit file (.json or .edit)")

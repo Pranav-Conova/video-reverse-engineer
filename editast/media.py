@@ -55,6 +55,7 @@ class Probe:
     has_audio: bool
     video_codec: str = ""
     audio_codec: str = ""
+    base_fps: float = 0.0  # ffmpeg's "tbr": above ``fps`` when the frame rate varies; 0 = not known
 
     @property
     def n_frames_estimate(self) -> int:
@@ -89,7 +90,7 @@ def probe(path: str | Path) -> Probe:
     if m:
         duration = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
     width = height = 0
-    fps = 0.0
+    fps = base_fps = 0.0
     vcodec = ""
     vm = _VIDEO.search(info)
     if vm:
@@ -101,6 +102,9 @@ def probe(path: str | Path) -> Probe:
         fm = _FPS.search(rest) or _TBR.search(rest)
         if fm:
             fps = _num(fm.group(1), fm.group(2))
+        bm = _TBR.search(rest)
+        if bm:
+            base_fps = _num(bm.group(1), bm.group(2))
     rotation = 0
     rm = _ROT_TAG.search(info)
     if rm:
@@ -119,7 +123,7 @@ def probe(path: str | Path) -> Probe:
     return Probe(
         path=path, duration=duration, fps=fps, width=width, height=height,
         rotation=rotation, has_video=vm is not None, has_audio=am is not None,
-        video_codec=vcodec, audio_codec=am.group(1) if am else "",
+        video_codec=vcodec, audio_codec=am.group(1) if am else "", base_fps=base_fps,
     )
 
 
