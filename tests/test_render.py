@@ -92,6 +92,17 @@ def test_compositing_is_exact_with_flat_sources():
     assert np.all(frames[-1] == 255)  # fade-out to white
 
 
+def test_a_shot_too_short_for_a_frame_is_left_out():
+    """At 10 fps the middle shot, 0.02 s long, gets no frame. That used to stop the render with a KeyError."""
+    shots = [Shot(index=i, start=a, end=b) for i, (a, b) in enumerate([(0.0, 1.0), (1.0, 1.02), (1.02, 2.0)])]
+    edit = assign_ids(Edit(media=MediaInfo(duration=2.0, width=360, height=640, analysis_fps=FPS),
+                           timeline=Timeline(sections=[Section(role="build", start=0.0, end=2.0, items=shots)])))
+    src = SolidSource()
+    frames = list(render_frames(edit, src, SIZE, 10.0))
+    assert [index for index, _ in src.calls] == [0, 2]
+    assert [tuple(frame[0, 0]) for frame in frames] == [COLORS[0]] * 10 + [COLORS[2]] * 10
+
+
 def test_text_overlay_and_word_by_word():
     edit = three_shot_edit()
     edit.overlays.append(TextOverlay(start=1.0, end=2.0, text="FAST CARS", bbox=(0.2, 0.7, 0.6, 0.06),

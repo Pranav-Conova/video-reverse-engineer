@@ -41,10 +41,13 @@ The suite is CPU-heavy. `pip install pytest-xdist` and add `-n auto` to run it i
 | `editast/build.py` | Sections, beat alignment, pattern inference, stats |
 | `editast/ast/nodes.py` | The Edit AST (Pydantic models) |
 | `editast/lang/` | EditScript, the text form of the AST |
+| `skills/editast/` | The Agent Skill: how an AI agent should use the CLI |
 | `editast/render/` | Re-rendering an AST with new clips and music |
 | `editast/fit.py` | Fitting an edit to a new song |
+| `editast/drift.py` | Format drift and saturation between two sets of edits |
 | `editast/bench/` | Synthetic benchmark with known ground truth |
 | `editast/report/` | The HTML timeline report |
+| `editast/retention.py` | Joining an audience-retention curve to an edit |
 
 [PLAN.md](PLAN.md) has the architecture and the contract each module must follow.
 
