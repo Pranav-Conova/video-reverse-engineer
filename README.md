@@ -299,6 +299,16 @@ for pattern in edit.patterns:
     print(pattern.description)   # e.g. "In the drop, the edit cuts every beat ..."
 ```
 
+### 🤖 Use it from an AI agent
+
+The repository contains an [Agent Skill](https://agentskills.io) that teaches coding agents such as Claude Code, Codex and Cursor to use `editast`:
+
+```bash
+npx skills add Pranav-Conova/video-reverse-engineer
+```
+
+Or copy the folder `skills/editast` to your agent's skills folder (`~/.claude/skills/` for Claude Code). Then ask in plain words: *"How is this Short edited?"*, *"Cut my clips like this video, on this song"* or *"What do these ten edits have in common?"*
+
 ## ⚙️ How it works
 
 ```mermaid
