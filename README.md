@@ -151,6 +151,7 @@ editast analyze clip.mp4            # -> out/clip/clip.edit.json, clip.edit, cli
 editast analyze "https://..."       # any URL yt-dlp supports: YouTube, TikTok, Instagram ...
 editast show out/clip/clip.edit.json --format tree   # tree | dsl | compact | json | summary
 editast batch videos/ -o out/batch  # what do many viral edits have in common?
+editast retention out/clip/clip.edit.json retention.csv  # which edit decision sits where viewers leave?
 editast compare a.edit.json b.edit.json             # structural similarity of two edits
 editast drift --baseline out/september --recent out/december  # which editing habits changed, and which are worn out?
 editast fit song.mp3 examples/youtube-car-edits   # rank edits as templates for a song, write the best one's AST
@@ -159,6 +160,45 @@ editast export out/clip/clip.edit.json              # -> clip.fcpxml for DaVinci
 editast bench --n 5                 # score the analyzers on synthetic ground truth
 editast schema -o edit.schema.json  # JSON Schema of the Edit AST
 ```
+
+### 👀 Find the cut that loses your viewers
+
+YouTube Studio shows *when* viewers leave. `retention` shows what the edit did at that moment. Export the video's audience retention from Studio as `.csv` (it downloads a `.zip`), then:
+
+```bash
+editast analyze my_video.mp4
+editast retention out/my_video/my_video.edit.json "Audience retention.zip"
+```
+
+Example output (a real edit with a made-up curve):
+
+```text
+ youtube_kDdC6N4Q8O8: 32.1 s, seen in steps of 0.32 s
+  section     from       to       viewers   change
+ ──────────────────────────────────────────────────
+  hook       0.0 s    2.3 s   100% -> 82%     -18%
+  build      2.3 s    6.2 s    82% -> 73%     -11%
+  drop       6.2 s   27.2 s    73% -> 54%     -26%
+  outro     27.2 s   32.1 s    54% -> 51%      -6%
+average viewed: 63% of the video; still watching after 3 s: 79%
+10.11-10.43 s, drop: viewers leave, -5.2% (normal here: -0.4%)
+  on screen: shot s4 for 3.9 s
+  the edit: 9.35 s: zoom, 10.00 s: zoom
+25.52-25.84 s, drop: viewers stay or come back, +3.5% (normal here: -0.4%)
+  on screen: shot s8 for 0.7 s
+  the edit: 24.84 s: cut, 25.14 s: zoom, 25.52 s: dissolve transition + pan, 25.77 s: zoom
+19.42-19.74 s, drop: viewers leave, -3.9% (normal here: -0.4%)
+  on screen: shot s6 for 0.3 s
+  the edit: 18.87 s: zoom, 19.14 s: cut + pan, 19.29 s: zoom, 19.46 s: blur and 2 more
+```
+
+A moment is listed when viewers leave, or come back, clearly faster than in the parts around it and than the curve jitters anyway, so a video that loses viewers steadily gets no list, or now and then one weak moment by chance. When a replayed part ends and the curve only falls back to its trend, the list says so instead of blaming the edit. You also get `<name>.retention.json`, and `<name>.retention.html`: the timeline report with the curve drawn under your cuts, effects and beats.
+
+- **Input**: Studio's `.zip` or `.csv` export, a YouTube Analytics API result, or your own `.csv` with the columns `time` (seconds) and `retention` (%) and at least 20 rows, for platforms without an export.
+- **Few views**: the number of views is worked out from the values of the curve. With a small audience it takes a bigger drop to be listed, and under 100 views you get a warning.
+- **Whole percentages** do not tell the number of views, so only large drops are listed: about 6% with most viewers left, 10% with half and 20-25% with a fifth of them left, more where the curve is steep. Give one or two decimals if you can.
+- **Resolution**: the curve has about 100 points, so it sees 0.3 s of a 30 s Short but only 6 s of a 10 minute video. A section shorter than that gets no number.
+- A drop-off next to a cut is a lead to test in your next edit, not proof that the cut caused it.
 
 ### 🔁 Turn any edit into a video template
 
