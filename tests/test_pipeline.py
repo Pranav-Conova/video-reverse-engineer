@@ -333,6 +333,14 @@ def test_youtube_download_retries_with_the_embedded_client(monkeypatch, tmp_path
     assert all(o["js_runtimes"] == {"node": {}} for o in calls)
 
 
+def test_download_asks_yt_dlp_for_only_the_first_playlist_item(monkeypatch, tmp_path):
+    monkeypatch.setattr("editast.fetch.shutil.which", lambda name: None)
+    calls = _fake_yt_dlp(monkeypatch, tmp_path, fail_unless=lambda o: True)
+    download("https://example.com/page.html", tmp_path)
+    assert calls[0]["noplaylist"] is True
+    assert calls[0]["playlist_items"] == "1"
+
+
 def test_failed_download_reports_both_attempts_and_is_retried_only_on_youtube(monkeypatch, tmp_path):
     monkeypatch.setattr("editast.fetch.shutil.which", lambda name: None)
     calls = _fake_yt_dlp(monkeypatch, tmp_path)

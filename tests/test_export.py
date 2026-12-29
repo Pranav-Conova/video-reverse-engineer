@@ -213,6 +213,84 @@ def test_cli_export(tmp_path, capsys):
     assert main(["export", str(empty)]) == 1
 
 
+def _media_srcs(xml):
+    root = ET.fromstring(xml)
+    return {
+        asset.get("name"): asset.find("media-rep").get("src")
+        for asset in root.findall("resources/asset")
+    }
+
+
+def test_clip_mapping_replaces_placeholder_and_keeps_unmapped_groups(tmp_path):
+    edit = _edit()
+    mapped = tmp_path / "footage" / "drift.mp4"
+    xml = to_fcpxml(edit, media_dir=tmp_path, clips={"A": mapped})
+    srcs = _media_srcs(xml)
+    assert srcs["A"].endswith("/footage/drift.mp4")
+    assert srcs["B"].endswith("/B.mov")
+    assert "drift.mp4" in srcs["A"]
+
+    edl = to_edl(edit, clips={"A": mapped})
+    names = [line for line in edl.splitlines() if line.startswith("* FROM CLIP NAME:")]
+    assert names.count("* FROM CLIP NAME: drift.mp4") == 2
+    assert "* FROM CLIP NAME: B.mov" in names
+    assert "* FROM CLIP NAME: A.mov" not in names
+
+
+def test_unknown_clip_group_is_an_error():
+    edit = _edit()
+    with pytest.raises(ExportError, match="unknown source group Z"):
+        to_fcpxml(edit, clips={"Z": Path("x.mp4")})
+    with pytest.raises(ExportError, match="unknown source group Z"):
+        to_edl(edit, clips={"Z": Path("x.mp4")})
+
+
+def test_cli_export_clip_option(tmp_path, capsys):
+    src = tmp_path / "clip.edit.json"
+    _edit().save(src)
+    mapped = tmp_path / "footage" / "drift.mp4"
+    out = tmp_path / "clip.fcpxml"
+    assert main(["export", str(src), "--clip", f"A={mapped}"]) == 0
+    srcs = _media_srcs(out.read_text(encoding="utf-8"))
+    assert srcs["A"].endswith("/footage/drift.mp4")
+    assert srcs["B"].endswith("/B.mov")
+
+    edl = tmp_path / "clip.edl"
+    assert main(["export", str(src), "-f", "edl", "-o", str(edl),
+                 "--clip", f"A={mapped}", "--clip", "B=footage/onboard.mov"]) == 0
+    text = edl.read_text(encoding="utf-8")
+    assert "* FROM CLIP NAME: drift.mp4" in text
+    assert "* FROM CLIP NAME: onboard.mov" in text
+    assert "* FROM CLIP NAME: A.mov" not in text
+
+    assert main(["export", str(src), "--clip", "Z=x.mp4"]) == 1
+    assert "unknown source group Z" in capsys.readouterr().err
+    assert main(["export", str(src), "--clip", "A"]) == 1
+    assert "GROUP=PATH" in capsys.readouterr().err
+
+
+def test_cli_export_clip_messages(tmp_path, capsys):
+    src = tmp_path / "clip.edit.json"
+    _edit().save(src)
+    a, b = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    a.touch()
+    b.touch()
+
+    assert main(["export", str(src), "--clip", f"A={a}"]) == 0
+    err = capsys.readouterr().err
+    assert "B.mov" in err and "A.mov" not in err
+    assert "warning" not in err
+
+    assert main(["export", str(src), "--clip", f"A={a}", "--clip", f"B={b}"]) == 0
+    assert "relink" not in capsys.readouterr().err
+
+    assert main(["export", str(src), "--clip", "A=missing.mp4"]) == 0
+    assert "missing.mp4 does not exist" in " ".join(capsys.readouterr().err.split())
+
+    assert main(["export", str(src), "--clip", f"A={a}", "--clip", f"A={b}"]) == 1
+    assert "more than once" in capsys.readouterr().err
+
+
 # --------------------------------------------------------------------------- FCP 7 XML
 
 
@@ -225,7 +303,7 @@ def _xmeml(edit=None, **kwargs):
 
 
 def test_xmeml_clip_positions_and_source_points():
-    root = _xmeml(media_dir=Path("media"))
+    root = _xmeml(_edit(kinds=("cut", "cut")), media_dir=Path("media"))
     sequence = root.find("sequence")
     assert sequence.findtext("name") == "my edit"
     assert sequence.findtext("duration") == "90"
@@ -242,11 +320,22 @@ def test_xmeml_clip_positions_and_source_points():
 def test_xmeml_placeholder_files_are_defined_once_per_source_group():
     track = _xmeml(media_dir=Path("media")).find("sequence/media/video/track")
     files = [item.find("file") for item in track.findall("clipitem")]
-    assert [f.get("id") for f in files] == ["file-A", "file-B", "file-A"]
+    assert [f.get("id") for f in files] == ["file-1", "file-2", "file-1"]
     assert files[0].findtext("name") == "A.mov"
     assert files[0].findtext("pathurl") == (Path("media").resolve() / "A.mov").as_uri()
     assert files[1].findtext("name") == "B.mov"
     assert len(files[2]) == 0  # the third clip refers back to the first definition of A
+
+
+def test_xmeml_file_ids_do_not_collide_for_similar_group_names():
+    track = _xmeml(_edit(kinds=("cut", "cut"), groups=("cam 1", "cam-1", "cam 1"))).find(
+        "sequence/media/video/track")
+    files = [item.find("file") for item in track.findall("clipitem")]
+    assert [f.get("id") for f in files] == ["file-1", "file-2", "file-1"]
+    assert files[0].findtext("name") == "cam 1.mov"
+    assert files[1].findtext("name") == "cam-1.mov"
+    assert files[0].get("id") != files[1].get("id")
+    assert len(files[2]) == 0
 
 
 def test_xmeml_dissolve_becomes_transition_and_cut_does_not():
@@ -259,9 +348,87 @@ def test_xmeml_dissolve_becomes_transition_and_cut_does_not():
     assert transition.findtext("alignment") == "center"
     assert transition.findtext("effect/effectid") == "Cross Dissolve"
     assert transition.findtext("effect/mediatype") == "video"
+    items = track.findall("clipitem")
+    # clip followed by the dissolve ends at -1; clip preceded by it starts at -1
+    assert [(i.findtext("start"), i.findtext("end")) for i in items] == [
+        ("0", "30"), ("30", "-1"), ("-1", "90")]
+    # source in/out grow by the 3-frame overlap on each side of the cut
+    assert [(i.findtext("in"), i.findtext("out")) for i in items] == [
+        ("0", "30"), ("30", "63"), ("57", "90")]
 
     cuts = _xmeml(_edit(kinds=("cut", "cut"))).find("sequence/media/video/track")
     assert cuts.findall("transitionitem") == []
+
+
+def test_xmeml_dissolves_on_both_sides_of_a_clip():
+    track = _xmeml(_edit(kinds=("dissolve", "dissolve"))).find("sequence/media/video/track")
+    assert [child.tag for child in track] == [
+        "clipitem", "transitionitem", "clipitem", "transitionitem", "clipitem"]
+    items = track.findall("clipitem")
+    assert [(i.findtext("start"), i.findtext("end")) for i in items] == [
+        ("0", "-1"), ("-1", "-1"), ("-1", "90")]
+    assert [(i.findtext("in"), i.findtext("out")) for i in items] == [
+        ("0", "33"), ("27", "63"), ("57", "90")]
+
+
+def test_xmeml_odd_dissolve_overlap_splits_around_the_cut():
+    edit = _edit(kinds=("cut", "dissolve"))
+    dissolve = next(tr for tr in edit.transitions() if tr.kind == "dissolve")
+    dissolve.start, dissolve.end = 2.0 - 2.5 / 30, 2.0 + 2.5 / 30  # 5 frames
+    track = _xmeml(edit).find("sequence/media/video/track")
+    transition = track.find("transitionitem")
+    # 5 frames centred on the cut: 2 before and 3 after, as OTIO's writer does
+    assert (transition.findtext("start"), transition.findtext("end")) == ("58", "63")
+    items = track.findall("clipitem")
+    assert (items[1].findtext("end"), items[1].findtext("out")) == ("-1", "63")
+    assert (items[2].findtext("start"), items[2].findtext("in")) == ("-1", "58")
+
+
+def test_xmeml_dissolve_overlap_respects_limited_source_handles():
+    from editast.export import _Clip, _xmeml_dissolve_overlaps
+
+    shots = _edit(kinds=("cut", "dissolve")).shots()
+    timeline = [_Clip(shots[0], "A", 0, 30), _Clip(shots[1], "B", 30, 60), _Clip(shots[2], "A", 60, 90)]
+    dissolve = next(tr for tr in _edit(kinds=("cut", "dissolve")).transitions() if tr.kind == "dissolve")
+    clips_by_id = {c.shot.id: c for c in timeline if c.shot.id}
+    # outgoing clip ends at the last source frame, so the tail handle cannot grow
+    head, tail, planned = _xmeml_dissolve_overlaps(
+        timeline, {shots[2].id: dissolve}, clips_by_id, Fraction(1, 30), 60)
+    assert head == [0, 0, 0] and tail == [0, 0, 0]
+    assert planned == [None, None, None]
+
+    # two spare frames after the cut still allow a shorter centred overlap
+    head, tail, planned = _xmeml_dissolve_overlaps(
+        timeline, {shots[2].id: dissolve}, clips_by_id, Fraction(1, 30), 62)
+    assert planned[2] == (57, 62)
+    assert head[2] == 3 and tail[1] == 2
+
+
+def test_xmeml_xml_clip_mapping_and_cli(tmp_path):
+    edit = _edit(kinds=("cut", "cut"))
+    mapped = tmp_path / "footage" / "drift.mp4"
+    root = _xmeml(edit, media_dir=tmp_path, clips={"A": mapped})
+    files = [item.find("file") for item in root.findall("sequence/media/video/track/clipitem")]
+    assert files[0].findtext("name") == "drift.mp4"
+    assert files[0].findtext("pathurl").endswith("/footage/drift.mp4")
+    assert files[1].findtext("name") == "B.mov"
+    with pytest.raises(ExportError, match="unknown source group Z"):
+        to_xmeml(edit, clips={"Z": Path("x.mp4")})
+
+    src = tmp_path / "clip.edit.json"
+    edit.save(src)
+    assert main(["export", str(src), "-f", "xml"]) == 0
+    plain = ET.parse(tmp_path / "clip.xml").getroot()
+    plain_files = [item.find("file") for item in plain.findall("sequence/media/video/track/clipitem")]
+    assert plain_files[0].findtext("name") == "A.mov"
+
+    out = tmp_path / "mapped.xml"
+    assert main(["export", str(src), "-f", "xml", "-o", str(out), "--clip", f"A={mapped}"]) == 0
+    mapped_root = ET.parse(out).getroot()
+    mapped_files = [item.find("file") for item in mapped_root.findall("sequence/media/video/track/clipitem")]
+    assert mapped_files[0].findtext("name") == "drift.mp4"
+    assert mapped_files[0].findtext("pathurl").endswith("/footage/drift.mp4")
+    assert mapped_files[1].findtext("name") == "B.mov"
 
 
 def test_xmeml_sequence_markers():
@@ -301,3 +468,4 @@ def test_export_xml_format_and_cli(tmp_path):
     out = tmp_path / "clip.xml"
     assert out.is_file()
     assert ET.parse(out).getroot().tag == "xmeml"
+
