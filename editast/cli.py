@@ -10,6 +10,7 @@ Commands
 ``render TEMPLATE``     replay an edit over your own clips (optionally retimed or fitted to new music).
 ``shotlist EDIT``       what to film to remake an edit: footage, camera and text per clip (optionally CSV and a page).
 ``fit SONG TEMPLATES``  fit analysed edits to a song (tempo, drop) and write the best one's AST.
+``vary FILE``           variants of an edit for an A/B test, each with one editing decision changed.
 ``bench``               synthetic benchmark: generate edits with a known AST, analyse, score.
 ``compare A B``         structural similarity of two edits, or a full score with ``--truth`` (optionally ``--json``).
 ``schema``              JSON schema of the Edit AST.
@@ -425,6 +426,9 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
             ui.warn(f"--fit sets its own music start, so --music-start {music_start:g} is ignored")
         fitted = _fit_one(edit, _song(music), _stem(Path(args.template)), ui)
         edit, music_start = fitted.edit, fitted.song_start
+        if edit.provenance.get("vary") and fitted.trimmed > 0:
+            ui.warn("this edit is a test variant and its start is cut, so it may open just like the others: "
+                    "take a song whose drop comes later")
     elif args.retime:
         song = _song(music).music
         offset = song.beat_offset if song.beat_offset is not None else (song.beats[0] if song.beats else 0.0)
@@ -433,6 +437,10 @@ def cmd_render(args: argparse.Namespace, ui: _Ui) -> int:
         edit = compiler.retime_edit(edit, float(song.bpm), float(offset))
     if music_start is None:
         music_start = 0.0
+    sources = _require("editast.render.sources", "rendering")
+    if edit.provenance.get("footage") and sources.base_footage(edit) is None:
+        ui.warn("the shots of this variant were changed since `editast vary` made it, "
+                "so they may show other footage than in the original")
     path = compiler.render_edit(edit, clips, out, music=music, size=args.size, fps=args.fps,
                                 progress=ui.progress("render"), music_start=music_start)
     ui.out.print(Text(f"wrote {path}"))
@@ -549,6 +557,40 @@ def cmd_fit(args: argparse.Namespace, ui: _Ui) -> int:
         ui.out.print(Text(f"wrote {path}"))
     ui.info(f"render it: editast render {written[0]} --clips YOUR_CLIPS --music {music} "
             f"--music-start {best.song_start:.2f}")
+    return 0
+
+
+def cmd_vary(args: argparse.Namespace, ui: _Ui) -> int:
+    vary = _require("editast.vary", "test variants")
+    source = Path(args.file)
+    edit = _load_edit(args.file)
+    try:
+        variants = vary.make_variants(edit, args.only, base=source.name)
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    out_dir = Path(args.output) if args.output else Path("out") / "vary"
+    if any(v.edit is not None for v in variants):
+        variants.insert(0, vary.original(edit, base=source.name))
+    made = [(v.edit, out_dir / f"{_stem(source)}.{v.name}.edit.json") for v in variants if v.edit is not None]
+    for _, path in made:
+        _check_output(path, [("edit", source)])
+    table = Table(box=box.SIMPLE, title=escape(f"Variants of {source.name} ({edit.media.duration:.1f} s)"))
+    table.add_column("variant", no_wrap=True)
+    table.add_column("what changed", overflow="fold")
+    table.add_column("length", justify="right", no_wrap=True)
+    for v in variants:
+        if v.edit is None:
+            table.add_row(v.name, Text(f"skipped: {v.skipped}", style="dim"), "-")
+        else:
+            table.add_row(v.name, Text(v.change), f"{v.edit.media.duration:.1f} s")
+    ui.out.print(table)
+    if not made:
+        raise CliError(f"no variant to write for {source}")
+    for variant, path in made:
+        ui.out.print(Text(f"wrote {variant.save(path)}"), soft_wrap=True)
+    song = " --music SONG --fit" if edit.music is not None and edit.music.bpm else ""
+    ui.info(f"render each of them with the same clips{' and song' if song else ''}: "
+            f"editast render {made[0][1]} --clips YOUR_CLIPS{song}")
     return 0
 
 
@@ -945,6 +987,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", metavar="OUT_DIR", help="output folder (default ./out/fit)")
     p.add_argument("--top", type=int, default=10, metavar="N", help="templates shown in the ranking (default 10)")
     p.set_defaults(func=cmd_fit)
+
+    p = sub.add_parser("vary", help="write variants of an edit for an A/B test, each with one decision changed")
+    p.add_argument("file", help="edit file (.json or .edit)")
+    p.add_argument("--only", nargs="+", metavar="NAME",
+                   help="only these variants: hook-short, hook-long, drop-early, hard-cuts, no-effects, no-text")
+    p.add_argument("-o", "--output", metavar="OUT_DIR", help="output folder (default ./out/vary)")
+    p.set_defaults(func=cmd_vary)
 
     p = sub.add_parser("bench", parents=[analysis], help="score the analyzers on synthetic edits with a known AST")
     p.add_argument("--n", type=int, default=5, help="number of cases (default 5)")

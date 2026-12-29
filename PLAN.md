@@ -63,6 +63,7 @@ in the module docstring of `nodes.py` and are binding for all modules.
 | fit | `fit.py` | `analyze_song(path) -> Song`; `fit_edit(template, song, name='') -> Fit`; `best_fit(templates, song) -> list[Fit]`; `BeatClock`, `song_window(music, start, duration)` |
 | drift | `drift.py`, `report/drift.py` | `compare_cohorts(baseline, recent, candidate=None) -> DriftReport` (cohorts are `(name, edit)` pairs); `edit_features(edit) -> EditFeatures`; `write_drift_report(report, path) -> Path` |
 | bench | `bench/generate.py`, `bench/evaluate.py` | `generate_case(seed, out_dir, ...) -> (Path, Edit)`; `generate_suite(out_dir, n, seed)`; `compare(truth, pred) -> dict`; `similarity(a, b) -> float`; `format_report(report) -> str` |
+| vary | `vary.py` | `make_variants(edit, only=None, base='') -> list[Variant]` (one changed editing decision each, or the reason why not); `provenance["footage"]` makes `VideoClipSource` show the base's footage in every variant |
 
 ## Milestones
 
