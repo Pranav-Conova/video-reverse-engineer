@@ -79,6 +79,7 @@ class ListedShot:
     look: tuple[str, ...]
     starts_with: str  # transition into the shot
     frame_at: float  # a moment that shows the footage, away from transitions and flashes
+    to_film: bool = False  # it has a camera move that ``render`` does not add
 
     @property
     def seconds(self) -> float:
@@ -115,7 +116,6 @@ class ShotList:
     seconds: float
     frame: str  # e.g. "vertical 9:16"
     clips: tuple[Clip, ...]
-    render_moves: bool = True  # ``render`` repeats every listed move, so nobody has to film it as well
 
     @property
     def shots(self) -> list[ListedShot]:
@@ -144,14 +144,14 @@ def shot_list(edit: Edit) -> ShotList:
         positions = source_positions(shot, fps, own)
         # Same sum as in compiler._ShotRenderer / _Footage; tests compare it with what render asks for.
         frames = math.ceil(pre + positions[-1] + post - 1e-6) + 1 if positions.size else 0
-        film, either, added = _moves(shot, edit.media, np.diff(positions))
+        film, either, added, to_film = _moves(shot, edit.media, np.diff(positions))
         clips.setdefault(_group_key(shot), []).append(ListedShot(
             number=i + 1, start=shot.start, end=shot.end, footage=frames / fps,
             slow=_slow_part(shot, np.diff(positions), fps, max(fps, edit.media.fps)),
             film=film, either=either, edit=added, text=_texts(shot, edit.overlays), look=_look(shot),
-            starts_with=into.get(shot.id, ""), frame_at=_clear_moment(shot, transitions)))
-    return ShotList(n / fps, frame, tuple(Clip(k, tuple(shots)) for k, shots in enumerate(clips.values(), 1)),
-                    render_moves=not any(_is_descriptive(e) for _, e in edit.effects()))
+            starts_with=into.get(shot.id, ""), frame_at=_clear_moment(shot, transitions),
+            to_film=to_film))
+    return ShotList(n / fps, frame, tuple(Clip(k, tuple(shots)) for k, shots in enumerate(clips.values(), 1)))
 
 
 # --------------------------------------------------------------------------- one shot
@@ -169,8 +169,9 @@ def _slow_part(shot: Shot, rates: np.ndarray, fps: float, edit_fps: float) -> Op
     return SlowPart(rate, camera or CAMERA_RATES[-1], camera is not None, repeats and 23 <= rate * fps <= 31)
 
 
-def _moves(shot: Shot, media: MediaInfo, rates: np.ndarray) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """What the camera does, what may be camera or edit, and what is added in the edit."""
+def _moves(shot: Shot, media: MediaInfo,
+           rates: np.ndarray) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], bool]:
+    """What the camera does, what may be camera or edit, what is added in the edit, and :attr:`ListedShot.to_film`."""
     aspect = media.height / media.width if media.width > 0 and media.height > 0 else 1.0
     film: list[str] = []
     either: list[str] = []
@@ -186,14 +187,16 @@ def _moves(shot: Shot, media: MediaInfo, rates: np.ndarray) -> tuple[tuple[str, 
         else:
             edited.add(e.type)
             added.append(_words(e, aspect, camera=False))
+    only_filmed = any(_is_descriptive(e) for e in shot.effects)
     if rates.size and rates.max() > FAST:
         added.append(f"speed-up to {rates.max():.2g}x")
     if _is_black(shot.look) or shot.duration < BLIP_SECONDS:  # a title card, a flash: no camera work
         film, either = [], []
     elif shot.motion is not None and not film and not either:
         film, either = _camera(shot.motion, edited, aspect)
+        only_filmed = film != ["still camera"]  # no effect stands for the move, so ``render`` cannot repeat it
     film, either, added = (list(dict.fromkeys(filter(None, words))) for words in (film, either, added))
-    return tuple(film), tuple(w for w in either if w not in film), tuple(added)
+    return tuple(film), tuple(w for w in either if w not in film), tuple(added), only_filmed and bool(film or either)
 
 
 def _camera(motion: MotionSummary, edited: set[str], aspect: float) -> tuple[list[str], list[str]]:
@@ -411,8 +414,12 @@ def notes(shots: ShotList) -> list[str]:
     digits = max(2, len(str(len(shots.clips))))
     render = (f"For `editast render`, name your clips {1:0{digits}}.mp4, {2:0{digits}}.mp4 ... after their numbers "
               f"here{', with any footage in place of those you do not film' if blips else ''}.")
-    if shots.render_moves:
-        render += " It adds the zooms, pans and turns itself, so film with a still camera for it."
+    to_film = [s.number for s in shots.shots if s.to_film]
+    if len(to_film) < len(shots.shots):
+        render += " It adds the zooms, pans and turns itself, so film with a still camera for it"
+        render += f", except {_shot_numbers(to_film)}: film the moves listed there." if to_film else "."
+    elif to_film:
+        render += " It does not add the camera moves listed here, so film those."
     return [*out, render]
 
 

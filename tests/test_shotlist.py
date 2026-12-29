@@ -257,6 +257,17 @@ def test_note_that_render_adds_the_moves_itself():
     assert claim not in notes(shot_list(edit))[-1]
 
 
+def test_moves_without_an_effect_have_to_be_filmed():
+    """``render`` only knows effects: a move that is just in the motion summary is not added by it."""
+    zooms = dict(motion=MotionSummary(camera="zoom", zoom_ratio=1.2))
+    added = dict(motion=MotionSummary(camera="zoom", zoom_ratio=1.2), effects=[Zoom(end=1.0, scale_to=1.2)])
+    handheld = dict(motion=MotionSummary(camera="handheld"))
+    note = notes(shot_list(_edit(zooms, added, dict(motion=STILL), handheld, dict())))[-1]
+    assert "still camera for it, except shots 1, 4: film the moves listed there." in note
+    assert "still camera" not in notes(shot_list(_edit(zooms, handheld)))[-1]
+    assert notes(shot_list(_edit(added)))[-1].endswith("film with a still camera for it.")
+
+
 def test_camera_from_the_summary_when_no_move_is_listed():
     def film(camera, effects=(), **summary):
         shot = _shots(_edit(dict(effects=list(effects), motion=MotionSummary(camera=camera, **summary))))[0]
@@ -436,7 +447,7 @@ def test_local_video_only_takes_files_on_this_computer(video, tmp_path, monkeypa
         assert local_video(source) is None
     monkeypatch.setattr(Path, "is_file", lambda self: pytest.fail(f"asked the network for {self}"))
     for source in ("https://www.youtube.com/shorts/x", "//server/share/x.mp4", "\\\\server\\share\\x.mp4",
-                   "/\\server/share/x.mp4"):
+                   "/\\server/share/x.mp4", "\\??\\UNC\\server\\share\\x.mp4", "/??/UNC/server/share/x.mp4"):
         assert local_video(source) is None
 
 

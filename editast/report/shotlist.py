@@ -49,7 +49,7 @@ main{max-width:none;padding:0}
 
 def local_video(source: str) -> Optional[Path]:
     """The analysed video if it is a file on this computer: no URL, and no network path from a stranger's edit."""
-    if not source or "://" in source or source.replace("\\", "/").startswith("//"):
+    if not source or "://" in source or source.replace("\\", "/").startswith(("//", "/??/")):
         return None
     try:
         path = Path(source)
