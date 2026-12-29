@@ -13,6 +13,7 @@ Commands
 ``bench``               synthetic benchmark: generate edits with a known AST, analyse, score.
 ``compare A B``         structural similarity of two edits, or a full score with ``--truth`` (optionally ``--json``).
 ``schema``              JSON schema of the Edit AST.
+``midi FILE``           write tempo, bars, sections and every decision as MIDI, to make music that fits the edit.
 ``fetch URL``           download a video with yt-dlp.
 ``batch INPUTS...``     analyse many videos and summarise what their edits have in common.
 ``retention FILE CSV``  which edit decision sits where viewers leave (YouTube retention export).
@@ -714,6 +715,28 @@ def cmd_schema(args: argparse.Namespace, ui: _Ui) -> int:
     return 0
 
 
+def cmd_midi(args: argparse.Namespace, ui: _Ui) -> int:
+    midi = _require("editast.midi", "MIDI export")
+    src = Path(args.file)
+    edit = _load_edit(args.file)
+    out = Path(args.output) if args.output else src.with_name(f"{_stem(src)}.mid")
+    _check_output(out, [("edit", src)])
+    try:
+        data = midi.to_midi(edit, title=_stem(src), steady=args.steady)
+    except ValueError as exc:
+        raise CliError(str(exc)) from exc
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(data)
+    ui.out.print(Text(f"wrote {out}"))
+    ui.info("tracks: " + ", ".join(f"{name} ({len(notes)})" for name, notes in midi.midi_notes(edit).items()))
+    if args.steady:
+        ui.info(f"steady tempo: {midi.steady_bpm(edit):.1f} BPM from the first beat on "
+                "(the file can start with another)")
+    if edit.music is None or len(edit.music.beats) < 2:
+        ui.warn("the edit has no beats, so the file has a steady tempo and its bars mean nothing")
+    return 0
+
+
 def cmd_fetch(args: argparse.Namespace, ui: _Ui) -> int:
     from editast.fetch import download, is_url
 
@@ -966,6 +989,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("schema", help="print the Edit JSON schema")
     p.add_argument("-o", "--output", metavar="FILE")
     p.set_defaults(func=cmd_schema)
+
+    p = sub.add_parser("midi", help="write an edit as MIDI: tempo, bars, sections and a note per decision")
+    p.add_argument("file", help="edit file (.json or .edit)")
+    p.add_argument("-o", "--output", metavar="FILE", help="output file (default next to FILE)")
+    p.add_argument("--steady", action="store_true",
+                   help="one steady tempo from the first beat on, the one that fits the beats best, "
+                        "instead of following every beat")
+    p.set_defaults(func=cmd_midi)
 
     p = sub.add_parser("fetch", help="download a video from a URL (needs yt-dlp)")
     p.add_argument("url")
