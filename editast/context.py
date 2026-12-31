@@ -101,21 +101,28 @@ class AnalysisContext:
 
 
 def to_gray(frames: np.ndarray) -> np.ndarray:
-    return np.stack([cv2.cvtColor(f, cv2.COLOR_RGB2GRAY) for f in frames])
+    out = np.empty(frames.shape[:3], np.uint8)
+    for i, f in enumerate(frames):
+        out[i] = cv2.cvtColor(f, cv2.COLOR_RGB2GRAY)
+    return out
 
 
 def compute_features(frames: np.ndarray, gray: Optional[np.ndarray] = None) -> FrameFeatures:
     if gray is None:
         gray = to_gray(frames)
     n = frames.shape[0]
-    luma_mean = gray.reshape(n, -1).mean(axis=1) / 255.0
-    luma_std = gray.reshape(n, -1).std(axis=1) / 255.0
-    rgb_mean = frames.reshape(n, -1, 3).mean(axis=1) / 255.0
+    # Frame by frame: over the whole video, numpy's float64 temporaries need 8 bytes per pixel.
+    luma_mean = np.empty(n)
+    luma_std = np.empty(n)
+    rgb_mean = np.empty((n, 3))
     sat_mean = np.empty(n)
     hist = np.empty((n, 128))
     sharp = np.empty(n)
     edges = np.empty(n)
     for i in range(n):
+        luma_mean[i] = gray[i].reshape(-1).mean() / 255.0
+        luma_std[i] = gray[i].reshape(-1).std() / 255.0
+        rgb_mean[i] = frames[i].reshape(-1, 3).mean(axis=0) / 255.0
         hsv = cv2.cvtColor(frames[i], cv2.COLOR_RGB2HSV)
         sat_mean[i] = hsv[..., 1].mean() / 255.0
         h = cv2.calcHist([hsv], [0, 1, 2], None, [8, 4, 4], [0, 180, 0, 256, 0, 256]).ravel()
@@ -125,8 +132,8 @@ def compute_features(frames: np.ndarray, gray: Optional[np.ndarray] = None) -> F
     diff = np.zeros(n)
     hist_dist = np.zeros(n)
     if n > 1:
-        g = gray.astype(np.int16)
-        diff[1:] = np.abs(g[1:] - g[:-1]).reshape(n - 1, -1).mean(axis=1) / 255.0
+        for i in range(1, n):
+            diff[i] = cv2.absdiff(gray[i], gray[i - 1]).mean() / 255.0
         hist_dist[1:] = 1.0 - np.minimum(hist[1:], hist[:-1]).sum(axis=1)
     return FrameFeatures(
         luma_mean=luma_mean, luma_std=luma_std, sat_mean=sat_mean, rgb_mean=rgb_mean,

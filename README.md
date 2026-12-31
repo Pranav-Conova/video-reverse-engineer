@@ -457,6 +457,10 @@ docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" editast analyze clip.
 
 The current folder is mounted at `/work`, the container's working directory, so paths are relative to it. `--user` makes the output files yours instead of root's. On Windows PowerShell, use `-v "${PWD}:/work"` and leave out `--user`.
 
+### Low memory
+
+On a small server, set `EDITAST_FFMPEG_THREADS=1`. ffmpeg then buffers fewer frames while it decodes and encodes, which needs less memory but makes rendering slower.
+
 ## 🎯 Who is this for?
 
 - **Video editors and creators** who want to learn the exact structure of edits that perform.
