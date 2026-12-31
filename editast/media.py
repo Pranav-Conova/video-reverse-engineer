@@ -40,6 +40,15 @@ def ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
+def ffmpeg_threads() -> Optional[int]:
+    """Threads per ffmpeg process from ``$EDITAST_FFMPEG_THREADS``; ``None`` lets ffmpeg choose.
+
+    Every codec thread buffers frames of its own, so 1 needs the least memory.
+    """
+    value = os.environ.get("EDITAST_FFMPEG_THREADS", "").strip()
+    return max(1, int(value)) if value.isdigit() else None
+
+
 # --------------------------------------------------------------------------- probe
 
 
@@ -174,6 +183,9 @@ def iter_video(
     w, h = size
     channels = 1 if gray else 3
     args = [ffmpeg_exe(), "-v", "error", "-nostdin"]
+    threads = ffmpeg_threads()
+    if threads is not None:
+        args += ["-filter_threads", str(threads), "-threads", str(threads)]
     if start > 0:
         args += ["-ss", f"{start:.4f}"]
     args += ["-i", path]
@@ -223,10 +235,19 @@ def read_video(
     gray: bool = False,
 ) -> np.ndarray:
     """Decode a whole clip to ``(n, h, w, 3)`` RGB (or ``(n, h, w)`` gray) ``uint8``."""
-    frames = list(iter_video(path, fps=fps, size=size, start=start, duration=duration, gray=gray))
-    if not frames:
+    out: Optional[np.ndarray] = None
+    n = 0
+    for frame in iter_video(path, fps=fps, size=size, start=start, duration=duration, gray=gray, chunk_frames=8):
+        if out is None:
+            out = np.empty((64, *frame.shape), np.uint8)
+        elif n == out.shape[0]:  # grow in place, so the video is never held twice
+            out.resize((n + 64, *frame.shape), refcheck=False)
+        out[n] = frame
+        n += 1
+    if out is None:
         raise MediaError(f"no frames decoded from {path}")
-    return np.stack(frames)
+    out.resize((n, *out.shape[1:]), refcheck=False)
+    return out
 
 
 def read_frame(path: str | Path, t: float, size: Optional[tuple[int, int]] = None) -> np.ndarray:
@@ -319,6 +340,10 @@ class VideoWriter:
                 "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
                 "-r", f"{fps:.6g}", "-i", "-",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(crf), "-preset", preset]
+        if threads is None:
+            threads = ffmpeg_threads()
+            if threads is not None:  # low-memory mode: x264 keeps the lookahead frames in memory
+                args += ["-x264-params", "rc-lookahead=10"]
         if threads is not None:
             args += ["-threads", str(threads)]
         args += ["-movflags", "+faststart", str(self._video_target)]
